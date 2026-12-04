@@ -3,7 +3,7 @@ ahmedabad:
 andhrapradesh:
   gtfs.zip: e6b59faf4d2cb29faf39111c087cbd3d3e30e095757bc8b324facc3f11fa799e
 blr:
-  gtfs.zip: 812c7d472ff116024ca1e0a7ff6e28662f762ca09265da8d5c7e9f6241cf8a45
+  gtfs.zip: 8f4c4db3a7927b46fef7e4ccb670142dd8cc12a3502537e1cf3f2cdd9526741b
 chennai:
   gtfs.zip: cb2b1de54af6420c3d3dff7796e9e1f0abe3cfb6e36f8dd9c95e330bc4ac8095
 delhi:
