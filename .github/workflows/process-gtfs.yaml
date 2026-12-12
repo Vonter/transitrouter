@@ -21,6 +21,7 @@ on:
           - karnataka
           - railways
           - andhrapradesh
+          - tricity
       generate_pois:
         description: Also generate points of interest (POIs)
         required: false

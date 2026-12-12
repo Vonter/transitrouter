@@ -26,6 +26,7 @@ export const AVAILABLE_CITIES = [
   'ahmedabad',
   'indore',
   'rajkot',
+  'chandigarh',
   'railways',
   'greyhound',
   'nyc',
@@ -197,7 +198,28 @@ export const CITY_CONFIGS = {
         upperLong: 73.16,
         minZoom: 8,
       },
-    }
+    },
+    liveArrivals: {
+      enabled: true,
+      apiPath: '/api/mumbai/arrivals',
+    },
+    liveVehicles: {
+      enabled: true,
+      apiPath: '/api/mumbai/vehicles',
+    },
+    stopRoutes: {
+      enabled: true,
+      apiPath: '/api/mumbai/stop-routes',
+    },
+    stopVehicles: {
+      enabled: true,
+      apiPath: '/api/mumbai/stop-vehicles',
+    },
+    vehicleLookup: {
+      enabled: true,
+      apiPath: '/api/mumbai/vehicle',
+    },
+    maxArrivalTime: 2 * 60 * 60 * 1000, // 2 hours in milliseconds
   },
   hublidharwad: {
     city: {
@@ -302,6 +324,42 @@ export const CITY_CONFIGS = {
         minZoom: 9,
       },
     },
+  },
+  chandigarh: {
+    city: {
+      name: 'Chandigarh',
+      code: 'chandigarh',
+      flag: '🇮🇳',
+      bounds: {
+        lowerLat: 30.57,
+        upperLat: 30.89,
+        lowerLong: 76.57,
+        upperLong: 76.91,
+        minZoom: 9,
+      },
+    },
+    liveArrivals: {
+      enabled: true,
+      apiPath: '/api/chandigarh/arrivals',
+    },
+    liveVehicles: {
+      enabled: true,
+      apiPath: '/api/chandigarh/vehicles',
+    },
+    stopRoutes: {
+      enabled: true,
+      apiPath: '/api/chandigarh/stop-routes',
+    },
+    stopVehicles: {
+      enabled: true,
+      apiPath: '/api/chandigarh/stop-vehicles',
+    },
+    vehicleLookup: {
+      enabled: true,
+      apiPath: '/api/chandigarh/vehicle',
+    },
+    maxArrivalTime: 2 * 60 * 60 * 1000, // 2 hours in milliseconds
+    disableStopID: true,
   },
   railways: {
     city: {

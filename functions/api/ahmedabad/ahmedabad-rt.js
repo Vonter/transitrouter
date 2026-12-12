@@ -308,6 +308,12 @@ export function routeNameForId(routeId) {
   return ROUTES[routeId]?.[0] ?? null;
 }
 
+/** Local origin/terminus stop ids of a GTFS-RT route_id (one direction each). */
+export function endpointsForRouteId(routeId) {
+  const r = ROUTES[routeId];
+  return { originStopId: r?.[2] ?? null, terminusStopId: r?.[3] ?? null };
+}
+
 /** Whether a GTFS-RT vehicle belongs to the given public route number. */
 export function matchesRouteId(vehicle, routeName) {
   return !!vehicle.routeId && routeNameForId(vehicle.routeId) === String(routeName);

@@ -34,5 +34,9 @@
   "railways": {
     "url": "https://github.com/Neo2308/indianrailways-gtfs/raw/refs/heads/main/gtfs/gtfs.zip",
     "filename": "gtfs.zip"
+  },
+  "tricity": {
+    "url": "https://maps.reclaim.city/gtfs/tricity.zip",
+    "filename": "gtfs.zip"
   }
 }

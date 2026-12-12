@@ -74,6 +74,20 @@ def name_similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, normalize_name(a), normalize_name(b)).ratio()
 
 
+def merge_by_number(services: dict) -> dict:
+    """The live endpoints look routes up by public number, while services.min.json
+    files each routes.txt row separately ("number@route_id" where rows share a
+    number). Joins those rows' paths back under the number."""
+    merged = {}
+    for key, entry in services.items():
+        number = key.rsplit('@', 1)[0]
+        target = merged.setdefault(number, {'name': entry.get('name')})
+        for dest, sequences in entry.items():
+            if dest != 'name':
+                target.setdefault(dest, []).extend(sequences)
+    return merged
+
+
 def route_sequences(local_name: str, services: dict) -> list:
     """Distinct multi-stop local stop sequences (one per direction/variant)."""
     seen = set()
@@ -255,7 +269,7 @@ class IdIndex:
 
 def build_mapping(distance_threshold_m: float, confirm_threshold_m: float):
     stops = json.loads(STOPS_PATH.read_text())
-    services = json.loads(SERVICES_PATH.read_text())
+    services = merge_by_number(json.loads(SERVICES_PATH.read_text()))
     old_route_ids = load_old_gtfs_rt_route_ids()
 
     namma_bmtc_entries = fetch_namma_bmtc_routes()

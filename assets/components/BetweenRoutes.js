@@ -2,6 +2,8 @@ import { h, Fragment } from 'preact';
 import { useMemo } from 'preact/hooks';
 import { getConfigForCity } from '../city-config';
 import { isDark } from '../utils/theme';
+import { tripServesStop } from '../utils/direction';
+import { routeNo } from '../utils/routeKey';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 // Mirrors raptor.js's WALK_SPEED_MPS — used only to *display* an estimated
@@ -143,29 +145,44 @@ function getArrivals(service) {
   );
 }
 
+// The arrivals of an itinerary's first bus that actually head where it goes:
+// the same route's other direction doesn't count.
+function arrivalsTowards(arrivalData, itinerary) {
+  const index = itinerary.legs.findIndex((leg) => leg.kind === 'ride');
+  const leg = itinerary.legs[index];
+  if (!leg) return [];
+  const boardAt = String(index > 0 ? itinerary.legs[index - 1].to : itinerary.startId);
+  return (arrivalData || [])
+    .filter((s) => String(s.no) === String(leg.service))
+    .flatMap(getArrivals)
+    .filter(
+      (a) =>
+        a &&
+        (a.direction?.stopId !== boardAt ||
+          tripServesStop(a.direction, boardAt, leg.to)),
+    );
+}
+
+const isWithinHour = (a) =>
+  Boolean(a) &&
+  typeof a.duration_ms === 'number' &&
+  a.duration_ms >= 0 &&
+  a.duration_ms <= ONE_HOUR_MS;
+
 function getAvailableServices(arrivalData) {
   if (!arrivalData?.length) return new Set();
   const services = new Set();
   for (const service of arrivalData) {
     if (!service?.no) continue;
-    const hasUpcoming = getArrivals(service).some(
-      (a) =>
-        a &&
-        typeof a.duration_ms === 'number' &&
-        a.duration_ms >= 0 &&
-        a.duration_ms <= ONE_HOUR_MS,
-    );
+    const hasUpcoming = getArrivals(service).some(isWithinHour);
     if (hasUpcoming) services.add(String(service.no));
   }
   return services;
 }
 
-function getServiceArrivalInfo(arrivalByService, serviceNo) {
-  if (!arrivalByService?.size) return null;
-  const service = arrivalByService.get(String(serviceNo));
-  if (!service) return null;
+function getServiceArrivalInfo(arrivals) {
+  if (!arrivals.length) return null;
 
-  const arrivals = getArrivals(service);
   const earliest = arrivals.reduce((best, a) => {
     if (!a || typeof a.duration_ms !== 'number') return best;
     if (!best || a.duration_ms < best.duration_ms) return a;
@@ -174,11 +191,11 @@ function getServiceArrivalInfo(arrivalByService, serviceNo) {
 
   return {
     earliestMs: earliest?.duration_ms ?? null,
-    frequency: service.frequency || arrivals.length || 0,
+    frequency: arrivals.length,
   };
 }
 
-function calculateScore(itinerary, arrivalByService, staticFrequency) {
+function calculateScore(itinerary, arrivals, hasData, staticFrequency) {
   const rideLegs = itinerary.legs.filter((leg) => leg.kind === 'ride');
   const startService = rideLegs[0]?.service;
   const isDirect = rideLegs.length <= 1;
@@ -191,10 +208,8 @@ function calculateScore(itinerary, arrivalByService, staticFrequency) {
 
   let arrivalTimeScore = 0;
   let frequencyScore = 0;
-  const hasData = arrivalByService?.size > 0;
-
   if (!itinerary._nearbyStart && startService && hasData) {
-    const info = getServiceArrivalInfo(arrivalByService, startService);
+    const info = getServiceArrivalInfo(arrivals);
     if (info) {
       if (info.earliestMs !== null && info.earliestMs >= 0) {
         arrivalTimeScore = 100 / (info.earliestMs / 60000 + 1);
@@ -223,21 +238,27 @@ export function sortAndFilterResults(results, arrivalData, staticFrequency) {
     itinerary.legs.find((leg) => leg.kind === 'ride')?.service;
 
   const available = getAvailableServices(arrivalData);
-  const filtered =
-    available.size > 0
-      ? results.filter((r) => {
-          const s = startServiceOf(r);
-          return s && available.has(String(s));
-        })
-      : results;
+  const hasData = available.size > 0;
+  const filtered = hasData
+    ? results.filter((r) => {
+        const s = startServiceOf(r);
+        return (
+          s &&
+          available.has(String(s)) &&
+          arrivalsTowards(arrivalData, r).some(isWithinHour)
+        );
+      })
+    : results;
 
-  const arrivalByService = new Map(
-    (arrivalData || []).map((s) => [String(s.no), s]),
-  );
   const scored = filtered
     .map((result) => ({
       result,
-      score: calculateScore(result, arrivalByService, staticFrequency),
+      score: calculateScore(
+        result,
+        arrivalsTowards(arrivalData, result),
+        Boolean(arrivalData?.length),
+        staticFrequency,
+      ),
     }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)
@@ -419,7 +440,7 @@ function formatAlternatesText(mainService, alternates) {
   const ownTimes = [];
   const otherTimesByService = new Map();
   alternates.forEach(({ service, time }) => {
-    if (service === mainService) {
+    if (routeNo(service) === routeNo(mainService)) {
       ownTimes.push(time);
       return;
     }
@@ -429,7 +450,7 @@ function formatAlternatesText(mainService, alternates) {
 
   const items = [...ownTimes];
   for (const [service, times] of otherTimesByService) {
-    items.push(`${service} at ${times.join(', ')}`);
+    items.push(`${routeNo(service)} at ${times.join(', ')}`);
   }
   if (!items.length) return null;
 
@@ -479,7 +500,7 @@ function ItineraryDetail({ stops, segments, getServiceHref }) {
                         class="service-tag"
                         href={getServiceHref?.(segments[i].service, segments[i].city)}
                       >
-                        {segments[i].service}
+                        {routeNo(segments[i].service)}
                       </a>
                     ) : (
                       <span class="itin-walk-label">

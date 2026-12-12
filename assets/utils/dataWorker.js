@@ -12,6 +12,7 @@ import CheapRuler from 'cheap-ruler';
 import { insertNearest } from './boundedNearest';
 import { SEARCH_RESULT_LIMIT } from './searchLimits';
 import { stripRouteHyphens } from './search';
+import { routeNo } from './routeKey';
 
 // ── Worker-local state ────────────────────────────────────────────────────────
 
@@ -72,7 +73,7 @@ function handleInit({ stopsArr: s, servicesArr: sa, servicesData: sd, poisArr: p
   fuseServices = new Fuse(servicesArr, {
     threshold: 0.3,
     keys: [
-      { name: 'number', getFn: ({ number }) => stripRouteHyphens(number) },
+      { name: 'number', getFn: ({ number }) => stripRouteHyphens(routeNo(number)) },
       { name: 'name', getFn: ({ name }) => stripRouteHyphens(name) },
     ],
   });

@@ -43,7 +43,8 @@ export function convertTripUpdatesToServices(tripUpdates, stationId, vehicleLoca
     const destination = destinationCode ? stationName(destinationCode) : null;
 
     const trainNumber = routeNameForId(tu.routeId) ?? tu.routeId;
-    const key = trainNumber || tu.tripId;
+    // One entry per direction, so neither crowds out the other's arrivals.
+    const key = `${trainNumber || tu.tripId}|${destinationCode}`;
     if (!servicesMap.has(key)) {
       servicesMap.set(key, { no: trainNumber || tu.tripId, destination, trips: [] });
     }
@@ -61,6 +62,7 @@ export function convertTripUpdatesToServices(tripUpdates, stationId, vehicleLoca
       visit_number: 1,
       origin_code: null,
       destination_code: destination,
+      upcoming_stops: tu.stopTimeUpdates.slice(stopIdx).map((s) => s.stopId),
       vehicle_id: tu.vehicleId,
       bus_no: trainNumber,
       ...(vehicleLocations ? { location: location || null } : {}),

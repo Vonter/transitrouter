@@ -7,6 +7,7 @@ Logs during processing are saved to parse.log.
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -54,7 +55,10 @@ def download_feed(city: str, url: str, filename: str) -> bool:
     dest = city_dir / filename
     log_message(f"Downloading {city} GTFS feed...")
     try:
-        urllib.request.urlretrieve(url, dest)
+        # Some hosts (maps.reclaim.city) reject urllib's default User-Agent.
+        request = urllib.request.Request(url, headers={'User-Agent': 'transitrouter'})
+        with urllib.request.urlopen(request) as response, open(dest, 'wb') as f:
+            shutil.copyfileobj(response, f)
         log_message(f"✓ Downloaded {city}: {filename}")
         return True
     except Exception as e:

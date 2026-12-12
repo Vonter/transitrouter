@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple, Set, Optional, Callable
 from collections import defaultdict
 
 from utils import (
+    build_route_keys,
     read_gtfs_file,
     find_gtfs_files,
     load_gtfs_data_from_multiple_files
@@ -387,16 +388,9 @@ def process_routes(gtfs_data: Dict[str, pl.DataFrame], valid_routes: Set[str]) -
         routes_dict.update(mock)
         print(f"  Generated shapes for {len(mock):,} routes...")
 
-    # Remap keys from route_id to route_short_name (fallback: route_id)
-    routes_df = gtfs_data['routes']
-    has_short_name = 'route_short_name' in routes_df.columns
-    route_key_map = {
-        row['route_id']: (str(row['route_short_name']).strip() if row.get('route_short_name') else row['route_id'])
-        for row in routes_df.select(
-            ['route_id'] + (['route_short_name'] if has_short_name else [])
-        ).to_dicts()
-    }
-    return {route_key_map.get(rid, rid): shapes for rid, shapes in routes_dict.items()}
+    # Remap keys from route_id to the app's route key
+    route_keys = build_route_keys(gtfs_data['routes'], gtfs_data['trips'])
+    return {route_keys.get(rid, rid): shapes for rid, shapes in routes_dict.items()}
 
 def process_services(gtfs_data: Dict[str, pl.DataFrame], valid_routes: Set[str]) -> Dict:
     """Process trips.txt and stop_times.txt to generate services.min.json format with destination grouping."""
@@ -440,6 +434,7 @@ def process_services(gtfs_data: Dict[str, pl.DataFrame], valid_routes: Set[str])
     ])
     
     services_dict = {}
+    route_keys = build_route_keys(gtfs_data['routes'], gtfs_data['trips'])
     
     total_routes = len(routes_df)
     print(f"Processing {total_routes:,} routes for services...")
@@ -447,10 +442,7 @@ def process_services(gtfs_data: Dict[str, pl.DataFrame], valid_routes: Set[str])
     # Process each route
     for route_idx, route in enumerate(routes_df.to_dicts(), 1):
         route_id = route['route_id']
-        if route.get('route_short_name'):
-            route_key = (str(route.get('route_short_name'))).strip()
-        else:
-            route_key = route_id
+        route_key = route_keys[route_id]
         route_name = route.get('route_long_name', '')
 
         # Filter trips for this route

@@ -5,6 +5,7 @@ import getRoute from '../utils/getRoute';
 import { getConfigForCity } from '../city-config';
 
 import VehicleChip from './VehicleChip';
+import { matchTrip, orderedOverlap } from '../utils/direction';
 
 function rowSpaner(stopGrid, column, rowIndex) {
   let span = 1;
@@ -52,10 +53,31 @@ function areOpposite(stop1, stop2, stopsData) {
          stop1Info.parentStopID === stop2Info.parentStopID;
 }
 
+/** The paths among `routes` that a vehicle's stops say it is travelling. */
+export function matchVehicle(routes, vehicle) {
+  const { stops } = vehicle;
+  const evidence = vehicle.upcomingStops?.length
+    ? vehicle.upcomingStops
+    : [
+        stops?.lastLocationId,
+        stops?.currentLocationId,
+        stops?.nextLocationId,
+      ].filter(Boolean);
+  if (!evidence.length) return null;
+  const serviceData = {};
+  routes.forEach((r) => {
+    if (r?.length) (serviceData[r[r.length - 1]] ||= []).push(r);
+  });
+  const match = matchTrip(serviceData, { stops: evidence }, (id) => id);
+  return match ? match.paths.map((p) => p.stops) : null;
+}
+
 function StopsList(props) {
   const route = getRoute();
 
-  const { routes, stopsData, cityCode, vehicles = [], onVehicleClick, stopTimeLabels } = props;
+  const { routes, stopsData, cityCode, onVehicleClick, stopTimeLabels } = props;
+  // `routes` may be one view of a route with more stop sequences (`allRoutes`).
+  const { allRoutes = routes, vehicles: routeVehicles = [] } = props;
   
   if (
     !routes ||
@@ -117,7 +139,81 @@ function StopsList(props) {
 
   const lastStop = useRef();
 
-  // Map vehicles to their positions based on API data
+  // A vehicle travels one way only. Returns the column (0/1) running that way,
+  // or null when it can't be told apart.
+  const vehicleColumn = (vehicle) => {
+    if (!route2) return null;
+    const { originStopId: o, terminusStopId: t, stops } = vehicle;
+    const cols = [route1, route2];
+    // Index lookups use the first origin and last terminus, so loops work.
+    const ordered = (from, to) => (r) => {
+      const i = r.indexOf(from);
+      return i >= 0 && i < r.lastIndexOf(to);
+    };
+    const pick = (tests) => {
+      for (const test of tests) {
+        const matches = [0, 1].filter((i) => test(cols[i]));
+        if (matches.length === 1) return matches[0];
+      }
+      return null;
+    };
+    // The source's own origin and terminus (Ahmedabad) come first.
+    if (t) {
+      const col = pick([ordered(o, t)]);
+      if (col !== null) return col;
+    }
+    const match = matchVehicle(routes, vehicle);
+    if (match) {
+      const found = new Set(
+        match.map((path) => {
+          const [a, b] = cols.map((r) => orderedOverlap(r.map(String), path));
+          return a === b ? null : a > b ? 0 : 1;
+        }),
+      );
+      if (found.size === 1 && !found.has(null)) return [...found][0];
+    }
+    if (!t) return null;
+    // Short-turns/extensions whose endpoints aren't in a column: go by the
+    // order of the stops it is currently between, else by whichever endpoint
+    // the column does have.
+    return pick([
+      ordered(stops?.lastLocationId, stops?.nextLocationId),
+      (r) => r.indexOf(o) >= 0 && r.indexOf(o) < r.length - 1,
+      (r) => r.lastIndexOf(t) > 0,
+    ]);
+  };
+
+  // Whether a vehicle draws in column `col` at `stopKey`. With an unknown
+  // direction it only shows where one column has the stop, never in both.
+  const isInColumn = (vehicle, stopKey, col) => {
+    const own = vehicleColumn(vehicle);
+    if (own !== null) return own === col;
+    const holding = [route1, route2].flatMap((r, i) =>
+      r.includes(stopKey) ? [i] : [],
+    );
+    return holding.length === 1 && holding[0] === col;
+  };
+
+  // Stop times show in the travelling direction only.
+  const timeLabelFor = (stop, col) => {
+    if (routeVehicles.length && !vehicles.length) return null;
+    const label = stopTimeLabels?.[stop];
+    if (!label || !route2 || col === undefined) return label;
+    const timedColumn = timedVehicle ? vehicleColumn(timedVehicle) : null;
+    if (timedColumn !== null) return timedColumn === col ? label : null;
+    return route1.includes(stop) && route2.includes(stop) ? null : label;
+  };
+
+  const vehicles = useMemo(() => {
+    if (allRoutes.length === routes.length) return routeVehicles;
+    const shown = new Set(routes.map((r) => r.join()));
+    return routeVehicles.filter((v) => {
+      const match = matchVehicle(allRoutes, v);
+      return !match || match.some((path) => shown.has(path.join()));
+    });
+  }, [routeVehicles, routes, allRoutes]);
+
+  const timedVehicle = stopTimeLabels ? vehicles[0] : null;
   const vehiclePositions = useMemo(() => {
     if (!vehicles || vehicles.length === 0) {
       return new Map();
@@ -142,7 +238,8 @@ function StopsList(props) {
           // Vehicles render after their key stop, so to show one before the
           // next stop it goes after the stop preceding it on the route.
           stopKey = String(vehicle.stops.nextLocationId);
-          for (const route of [route1, route2]) {
+          const col = vehicleColumn(vehicle);
+          for (const route of col === 1 ? [route2, route1] : [route1, route2]) {
             const nextIndex = route ? route.indexOf(stopKey) : -1;
             if (nextIndex > 0) {
               stopKey = String(route[nextIndex - 1]);
@@ -167,7 +264,8 @@ function StopsList(props) {
     return positions;
   }, [vehicles, route1, route2]);
 
-  const StopLink = ({ stop }) => {
+  // `col` (0/1) is the direction column; omit on rows spanning both.
+  const StopLink = ({ stop, col }) => {
     if (!stop || !stopsData[stop]) return null;
 
     const cityConfig = getConfigForCity(route.city);
@@ -205,7 +303,9 @@ function StopsList(props) {
             {stopsData[stop].name}
           </>
         )}
-        {stopTimeLabels?.[stop] && <span class="stop-eta">{stopTimeLabels[stop]}</span>}
+        {timeLabelFor(stop, col) && (
+          <span class="stop-eta">{timeLabelFor(stop, col)}</span>
+        )}
       </a>
     );
   };
@@ -228,10 +328,16 @@ function StopsList(props) {
   );
 
   // Render vehicles after a stop
-  const VehiclesAfterStop = ({ stop }) => {
+  // `col` (0/1) limits to that direction's vehicles; omit on merged rows.
+  const VehiclesAfterStop = ({ stop, col }) => {
     // Ensure stop is a string for consistent lookup
     const stopKey = String(stop);
-    const vehiclesHere = vehiclePositions.get(stopKey);
+    const allHere = vehiclePositions.get(stopKey);
+    // A single (loop) path has one direction, split over both columns.
+    const vehiclesHere =
+      col === undefined || !route2 || !allHere
+        ? allHere
+        : allHere.filter((v) => isInColumn(v, stopKey, col));
     if (!vehiclesHere || vehiclesHere.length === 0) return null;
     
     return (
@@ -554,8 +660,8 @@ function StopsList(props) {
                                 : rowSpaner(stopGrid, 0, index)
                             }
                           >
-                            <StopLink stop={s1} />
-                            <VehiclesAfterStop stop={s1} />
+                            <StopLink stop={s1} col={0} />
+                            <VehiclesAfterStop stop={s1} col={0} />
                           </td>
                         )
                       ) : (
@@ -578,8 +684,8 @@ function StopsList(props) {
                                 : rowSpaner(stopGrid, 1, index)
                             }
                           >
-                            <StopLink stop={s2} />
-                            <VehiclesAfterStop stop={s2} />
+                            <StopLink stop={s2} col={1} />
+                            <VehiclesAfterStop stop={s2} col={1} />
                           </td>
                         )
                       ) : (

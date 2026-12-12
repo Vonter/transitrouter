@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
 } from 'preact/hooks';
@@ -19,8 +20,16 @@ import {
   fetchStopRoutes,
 } from '../utils/fetchArrivals';
 import { scheduleETAByRoute } from '../utils/scheduleArrivals';
+import {
+  directionKey,
+  normalizeStopName,
+  assignScheduleKeys,
+  resolveArrivals,
+  tripServesStop,
+} from '../utils/direction';
 
 import ArrivalTimeText from './ArrivalTimeText';
+import { routeNo } from '../utils/routeKey';
 
 const COLLAPSED_ROUTE_LIMIT = 10;
 
@@ -45,22 +54,47 @@ export default function BusServicesArrival({
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
-  const [servicesArrivals, setServicesArrivals] = useState({});
+  const [liveServices, setLiveServices] = useState([]);
+  const [rawSchedule, setScheduleData] = useState(null);
   // True when live arrivals are unavailable; the whole stop falls back to the
   // static schedule (every route shows its next scheduled departure).
   const [staticFallback, setStaticFallback] = useState(false);
   const [servicesIssues, setServicesIssues] = useState([]);
   const [oneServiceHasMultipleDirections, setOneServiceHasMultipleDirections] =
     useState(false);
-  const [scheduleData, setScheduleData] = useState(null);
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   useEffect(() => setExpandedGroups(new Set()), [id]);
-  const toggleGroupExpanded = (groupKey) =>
+  const pendingToggleScroll = useRef(null);
+  const toggleGroupExpanded = (groupKey, button) => {
+    const scroller = button.closest('[overflow-y]');
+    if (scroller) {
+      pendingToggleScroll.current = {
+        scroller,
+        button,
+        scrollTop: scroller.scrollTop,
+        buttonTop: button.getBoundingClientRect().top,
+        isCollapsing: expandedGroups.has(groupKey),
+      };
+    }
     setExpandedGroups((prev) => {
       const next = new Set(prev);
       if (!next.delete(groupKey)) next.add(groupKey);
       return next;
     });
+  };
+  // Expanding keeps the panel's scroll position as-is; collapsing keeps the
+  // toggle button where it was on screen, so the routes above it stay in view
+  // instead of the panel jumping to content far below.
+  useLayoutEffect(() => {
+    const pending = pendingToggleScroll.current;
+    if (!pending) return;
+    pendingToggleScroll.current = null;
+    const { scroller, button, scrollTop, buttonTop, isCollapsing } = pending;
+    scroller.scrollTop =
+      isCollapsing && button.isConnected
+        ? scroller.scrollTop + button.getBoundingClientRect().top - buttonTop
+        : scrollTop;
+  }, [expandedGroups]);
   const route = getRoute();
   const isAllMode = route.city === 'all';
   const resolvedCity = cityCode ?? route.city;
@@ -70,6 +104,37 @@ export default function BusServicesArrival({
     isAllMode && cityCode
       ? `#/all/services/${cityCode}^${encodeURIComponent(service)}`
       : `#${resolvedCityPrefix}/services/${encodeURIComponent(service)}`;
+
+  const stops = stopsDataProp ?? window._data?.stopsData;
+  const getName = (stopId) => stops?.[stopId]?.name;
+  const stopNumber = stopData?.number ?? id;
+
+  // This stop's paths per route, in services.min.json's shape.
+  const pathsHere = useMemo(() => {
+    const result = {};
+    Object.entries(stopData?.destinationGroups || {}).forEach(
+      ([service, destinations]) => {
+        result[service] = Object.fromEntries(
+          Object.entries(destinations).map(([dest, { routes }]) => [
+            dest,
+            routes,
+          ]),
+        );
+      },
+    );
+    return result;
+  }, [stopData]);
+
+  const scheduleData = useMemo(
+    () =>
+      assignScheduleKeys(rawSchedule, {
+        stopId: stopNumber,
+        servicesData: pathsHere,
+        getName,
+        aliases: getConfigForCity(resolvedCity)?.destinationAliases,
+      }),
+    [rawSchedule, pathsHere, stopNumber, resolvedCity, stops],
+  );
 
   // Recompute scheduled departures at most once per minute.
   //   scheduleOriginETAs — only routes that originate at this stop (live tracking
@@ -86,28 +151,113 @@ export default function BusServicesArrival({
     [scheduleData, etaMinute],
   );
 
+  const liveTrips = useMemo(() => {
+    const { trips, unresolved } = resolveArrivals(liveServices, {
+      stopId: stopNumber,
+      servicesData: pathsHere,
+      getName,
+      aliases: getConfigForCity(resolvedCity)?.destinationAliases,
+    });
+    if (unresolved) {
+      console.debug(
+        `${resolvedCity}: ${unresolved} arrivals at ${stopNumber} have no known direction`,
+      );
+    }
+    return trips;
+  }, [liveServices, pathsHere, stopNumber, resolvedCity, stops]);
+
+  const soonest = (map, key, ms) => {
+    if (!map.has(key) || ms < map.get(key)) map.set(key, ms);
+  };
+  const liveETAs = useMemo(() => {
+    const map = new Map();
+    liveTrips.forEach((trip) => {
+      soonest(map, directionKey(trip.no, trip.destinationName), trip.duration_ms);
+      soonest(map, trip.no, trip.duration_ms);
+    });
+    return map;
+  }, [liveTrips]);
+
+  // Scheduled departures per route and destination. In static fallback (live
+  // data unavailable) every route uses them; otherwise only origin-stop routes.
+  const scheduleByDirection = useMemo(() => {
+    const result = new Map();
+    scheduleData?.services?.forEach((s) => {
+      if (!staticFallback && String(s.origin) !== String(id)) return;
+      const ms = scheduleETAByRoute({ services: [s] }).get(s.no);
+      if (ms == null) return;
+      const name = getName(s.destination) || s.destination;
+      soonest(result, directionKey(s.no, name), ms);
+    });
+    return result;
+  }, [scheduleData, staticFallback, id, stops, etaMinute]);
+
+  // Daily trips through this stop, keyed by route and by route + direction.
+  const tripCounts = useMemo(() => {
+    const counts = new Map();
+    const add = (key, count) => counts.set(key, (counts.get(key) || 0) + count);
+    scheduleData?.services?.forEach((s) => {
+      const count = s.trip_count ?? s.trips?.length ?? 0;
+      add(s.no, count);
+      add(directionKey(s.no, getName(s.destination) || s.destination), count);
+    });
+    return counts;
+  }, [scheduleData, stops]);
+  const getTripCount = (service, destName) =>
+    tripCounts.get(destName ? directionKey(service, destName) : service) ??
+    tripCounts.get(service) ??
+    0;
+  const byFrequencyThenNumber = (a, b) =>
+    getTripCount(b.service, b.destName) - getTripCount(a.service, a.destName) ||
+    sortServices(a.service, b.service);
+
   // ETA for a route: live tracking ETA when available, otherwise a schedule ETA.
-  // In static fallback (live data unavailable) every route uses its schedule ETA;
-  // otherwise only origin-stop routes do. `scheduled` flags the schedule-based
-  // ones so they can be styled differently.
-  const getServiceETA = (service) => {
-    const live = servicesArrivals[service];
-    if (live) return { ms: live, scheduled: false };
-    const sched = (staticFallback ? scheduleAllETAs : scheduleOriginETAs).get(
-      service,
-    );
+  // `destName` limits to one direction; without it (stops lacking destination
+  // data) any direction counts. `scheduled` flags schedule-based ETAs so they
+  // can be styled differently.
+  const getServiceETA = (service, destName) => {
+    const key = destName ? directionKey(service, destName) : service;
+    const live = liveETAs.get(key);
+    if (live != null) return { ms: live, scheduled: false };
+    const sched = destName
+      ? scheduleByDirection.get(key)
+      : (staticFallback ? scheduleAllETAs : scheduleOriginETAs).get(service);
     if (sched != null) return { ms: sched, scheduled: true };
     return null;
+  };
+
+  // The next bus of `service` that will call at `target` after this stop.
+  const getETATowards = (service, target) => {
+    const live = liveTrips
+      .filter((t) => t.no === service && tripServesStop(t, stopNumber, target))
+      .map((t) => t.duration_ms);
+    if (live.length) return { ms: Math.min(...live), scheduled: false };
+    // The schedule names no path, so every path to a destination must call.
+    const scheduled = Object.entries(pathsHere[service] || {})
+      .filter(([dest, paths]) =>
+        tripServesStop(
+          { paths: paths.map((p) => ({ dest, stops: p.map(String) })) },
+          stopNumber,
+          target,
+        ),
+      )
+      .map(([dest]) =>
+        scheduleByDirection.get(directionKey(service, getName(dest) || dest)),
+      )
+      .filter((ms) => ms != null);
+    return scheduled.length
+      ? { ms: Math.min(...scheduled), scheduled: true }
+      : null;
   };
 
   // Routes arriving within the city's maxArrivalTime window are shown in the
   // primary set; routes arriving later (or with no known ETA) are split out into
   // a separate second set, so the soon-arriving routes aren't buried among them.
   // A third set holds routes with no ETA at all (no live tracking and no
-  // schedule). Each service falls into exactly one bucket.
+  // schedule). Each route and direction falls into exactly one bucket.
   const maxArrivalTime = getConfigForCity(resolvedCity)?.maxArrivalTime;
-  const arrivalBucket = (service) => {
-    const eta = getServiceETA(service);
+  const arrivalBucket = (service, destName) => {
+    const eta = getServiceETA(service, destName);
     if (eta == null) return 'noETA';
     return eta.ms <= maxArrivalTime ? 'withinWindow' : 'beyondWindow';
   };
@@ -145,44 +295,67 @@ export default function BusServicesArrival({
         );
     if (fuzzyMatches.size === 0) return [];
 
+    // stop name -> route -> soonest ETA of a bus calling there
     const stopNameToServices = new Map();
 
     services.forEach((service) => {
       const serviceDestGroups = stopData.destinationGroups[service];
       if (!serviceDestGroups) return;
 
-      // Track which stop names we've already added this service to (avoid duplicates)
-      const matchedStopNames = new Set();
-
+      const downstream = new Set(
+        liveTrips
+          .filter((t) => t.no === service)
+          .flatMap((t) => {
+            const feed = t.stops.map(String);
+            const i = feed.indexOf(String(stopData.number));
+            return i > -1 ? feed.slice(i + 1) : [];
+          }),
+      );
       Object.values(serviceDestGroups).forEach(({ routes }) => {
         routes.forEach((routeStops) => {
           const idx = routeStops.indexOf(stopData.number);
           if (idx === -1) return;
-          routeStops.slice(idx + 1).forEach((stopId) => {
-            const stopName = (stopsDataProp ?? window._data?.stopsData)?.[stopId]?.name;
-            if (
-              stopName &&
-              fuzzyMatches.has(stopName) &&
-              !matchedStopNames.has(stopName)
-            ) {
-              matchedStopNames.add(stopName);
-              if (!stopNameToServices.has(stopName)) {
-                stopNameToServices.set(stopName, new Set());
-              }
-              stopNameToServices.get(stopName).add(service);
-            }
-          });
+          routeStops.slice(idx + 1).forEach((stopId) => downstream.add(stopId));
         });
+      });
+
+      downstream.forEach((stopId) => {
+        const stopName = getName(stopId);
+        if (!stopName || !fuzzyMatches.has(stopName)) return;
+        if (!stopNameToServices.has(stopName)) {
+          stopNameToServices.set(stopName, new Map());
+        }
+        const etas = stopNameToServices.get(stopName);
+        const eta = getETATowards(service, stopId);
+        const current = etas.get(service);
+        const better =
+          !current ||
+          (eta &&
+            (!current.eta ||
+              (current.eta.scheduled && !eta.scheduled) ||
+              (current.eta.scheduled === eta.scheduled &&
+                eta.ms < current.eta.ms)));
+        if (better) etas.set(service, { service, eta });
       });
     });
 
     return Array.from(stopNameToServices.entries())
-      .map(([stopName, serviceSet]) => ({
+      .map(([stopName, etas]) => ({
         stopName,
-        services: Array.from(serviceSet).sort(sortServices),
+        services: Array.from(etas.values()).sort((a, b) =>
+          sortServices(a.service, b.service),
+        ),
       }))
       .sort((a, b) => b.services.length - a.services.length);
-  }, [services, destFilter, destFilterExact, stopData, stopsDataProp]);
+  }, [
+    services,
+    destFilter,
+    destFilterExact,
+    stopData,
+    stopsDataProp,
+    liveTrips,
+    scheduleByDirection,
+  ]);
 
   const controllerRef = useRef(null);
   const fetchServices = useCallback(async () => {
@@ -213,8 +386,8 @@ export default function BusServicesArrival({
       const routeData = await fetchStopRoutes(arrivalsApiPath, id, signal);
 
       if (routeData) {
-        const { services, servicesArrivals, source } = routeData;
-        setServicesArrivals(servicesArrivals);
+        const { services, source } = routeData;
+        setLiveServices(services);
         setStaticFallback(false);
         setIsLoading(false);
         setHasError(false);
@@ -229,12 +402,7 @@ export default function BusServicesArrival({
 
         // Check for issues (duplicate services, multiple visits)
         const servicesWithIssues = [];
-        services.forEach((service, i) => {
-          const hasDuplicateServices =
-            services.findIndex((s) => s.no === service.no) !== i;
-          if (hasDuplicateServices) {
-            servicesWithIssues.push(service.no);
-          }
+        services.forEach((service) => {
           const { next, next2, next3, next4, next5 } = service;
           const hasMultipleVisits =
             next?.visit_number > 1 ||
@@ -252,7 +420,7 @@ export default function BusServicesArrival({
         // null means the live fetch failed (an empty-but-valid response comes
         // back as { services: [] }). Fall back to the static schedule, surface
         // the error indicator, and drop any stale live ETAs.
-        setServicesArrivals({});
+        setLiveServices([]);
         setStaticFallback(true);
         setHasError(true);
         onErrorChange?.(true);
@@ -263,7 +431,7 @@ export default function BusServicesArrival({
     } catch (error) {
       if (error.name !== 'AbortError') {
         console.error('Error fetching arrivals:', error);
-        setServicesArrivals({});
+        setLiveServices([]);
         setStaticFallback(true);
         setHasError(true);
         onErrorChange?.(true);
@@ -341,25 +509,23 @@ export default function BusServicesArrival({
   // arriving later, and with no ETA at all — then group each set by terminal
   // destination. Only used when no destination filter is active.
   const groupedByDestination = useMemo(() => {
-    const buckets = {
+    const emptyBuckets = () => ({
       withinWindow: [],
       beyondWindow: [],
       noETA: [],
-    };
-    services.forEach((service) => buckets[arrivalBucket(service)].push(service));
-    const {
-      withinWindow: withinWindowServices,
-      beyondWindow: beyondWindowServices,
-      noETA: noETAServices,
-    } = buckets;
+    });
 
     if (!stopData?.destinationGroups) {
       // Fallback to old format if destinationGroups not available
+      const buckets = emptyBuckets();
+      services.forEach((service) =>
+        buckets[arrivalBucket(service)].push({ service }),
+      );
       return {
         hasGroups: false,
-        withinWindowServices: withinWindowServices.sort(sortServices),
-        beyondWindowServices: beyondWindowServices.sort(sortServices),
-        noETAServices: noETAServices.sort(sortServices),
+        withinWindowServices: buckets.withinWindow,
+        beyondWindowServices: buckets.beyondWindow,
+        noETAServices: buckets.noETA,
       };
     }
 
@@ -371,64 +537,70 @@ export default function BusServicesArrival({
       });
     }
 
-    // Helper function to group services by destination
-    const groupServicesByDestination = (serviceList) => {
-      const destinationMap = new Map();
-
-      serviceList.forEach((service) => {
-        const destinationData = stopData.destinationGroups[service];
-        if (destinationData) {
-          // For each destination this service goes to
-          Object.keys(destinationData).forEach((destId) => {
-            if (!destinationMap.has(destId)) {
-              destinationMap.set(destId, {
-                id: destId,
-                name: (stopsDataProp ?? window._data?.stopsData)?.[destId]?.name || destId,
-                services: [],
-                maxStopCount: 0,
-                totalTripCount: 0,
-              });
-            }
-
-            const dest = destinationMap.get(destId);
-            dest.services.push(service);
-
-            // Track the maximum stop count to this destination
-            const stopCount = destinationData[destId].stopCount || 0;
-            if (stopCount > dest.maxStopCount) {
-              dest.maxStopCount = stopCount;
-            }
-
-            // Add trip_count to total for this destination
-            const tripCount = serviceTripCounts.get(service) || 0;
-            dest.totalTripCount += tripCount;
-          });
-        }
-      });
-
-      // Convert to array and sort by total trip_count (descending)
-      return Array.from(destinationMap.values()).sort((a, b) => {
-        return b.totalTripCount - a.totalTripCount;
-      });
+    // One entry per route and destination name.
+    const directions = new Map();
+    const addDirection = (service, destId, name, stopCount) => {
+      const key = directionKey(service, name);
+      if (!directions.has(key)) {
+        directions.set(key, { service, destId, name, stopCount });
+      }
     };
+    services.forEach((service) => {
+      Object.entries(stopData.destinationGroups[service] || {}).forEach(
+        ([destId, { stopCount }]) =>
+          addDirection(service, destId, getName(destId) || destId, stopCount || 0),
+      );
+    });
+    // Live destinations that match none of this stop's paths.
+    liveTrips.forEach((trip) => {
+      if (!trip.destination && services.includes(trip.no)) {
+        addDirection(trip.no, trip.destinationName, trip.destinationName, 0);
+      }
+    });
 
-    const withinWindowDestinations =
-      groupServicesByDestination(withinWindowServices);
-    const beyondWindowDestinations =
-      groupServicesByDestination(beyondWindowServices);
-    const noETADestinations = groupServicesByDestination(noETAServices);
+    const buckets = {
+      withinWindow: new Map(),
+      beyondWindow: new Map(),
+      noETA: new Map(),
+    };
+    directions.forEach(({ service, destId, name, stopCount }) => {
+      const groups = buckets[arrivalBucket(service, name)];
+      const groupKey = normalizeStopName(name);
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, {
+          id: destId,
+          name,
+          services: [],
+          maxStopCount: 0,
+          totalTripCount: 0,
+        });
+      }
+      const dest = groups.get(groupKey);
+      dest.services.push({ service, destName: name });
+      // Track the maximum stop count to this destination
+      dest.maxStopCount = Math.max(dest.maxStopCount, stopCount);
+      // Add trip_count to total for this destination
+      dest.totalTripCount += serviceTripCounts.get(service) || 0;
+    });
+
+    // Sort by total trip_count (descending)
+    const sorted = (groups) =>
+      Array.from(groups.values()).sort(
+        (a, b) => b.totalTripCount - a.totalTripCount,
+      );
 
     return {
       hasGroups: true,
-      withinWindowDestinations,
-      beyondWindowDestinations,
-      noETADestinations,
+      withinWindowDestinations: sorted(buckets.withinWindow),
+      beyondWindowDestinations: sorted(buckets.beyondWindow),
+      noETADestinations: sorted(buckets.noETA),
     };
   }, [
     services,
     stopData,
     scheduleData,
-    servicesArrivals,
+    liveTrips,
+    scheduleByDirection,
     staticFallback,
     maxArrivalTime,
     scheduleOriginETAs,
@@ -438,8 +610,7 @@ export default function BusServicesArrival({
 
   // Renders the ETA badge for a route. Schedule-based ETAs (origin stops) are
   // italicised and prefixed with "~" to distinguish them from live ETAs.
-  const renderETA = (service) => {
-    const eta = getServiceETA(service);
+  const renderETA = (eta) => {
     if (!eta) return null;
     return (
       <span class={eta.scheduled ? 'scheduled-eta' : ''}>
@@ -449,33 +620,33 @@ export default function BusServicesArrival({
     );
   };
 
-  // Renders a list of service tags. Routes with a live ETA come first (soonest
-  // first), then origin-stop routes shown with their schedule ETA, then the rest.
-  // Lists longer than COLLAPSED_ROUTE_LIMIT show only the soonest routes until
+  // Renders a list of service tags, given { service, eta }. Routes with a live
+  // ETA come first (soonest first), then schedule ETAs, then the rest (most
+  // frequent first). Lists longer than COLLAPSED_ROUTE_LIMIT show only the soonest routes until
   // the group (identified by groupKey) is expanded.
-  const renderServiceTags = (serviceList, groupKey) => {
-    const sortedServices = [...serviceList].sort((a, b) => {
-      const ea = getServiceETA(a),
-        eb = getServiceETA(b);
+  const renderServiceTags = (entries, groupKey) => {
+    const sortedEntries = [...entries].sort((a, b) => {
+      const ea = a.eta,
+        eb = b.eta;
       const rank = (e) => (e ? (e.scheduled ? 1 : 0) : 2);
       const ra = rank(ea),
         rb = rank(eb);
       if (ra !== rb) return ra - rb;
       if (ea && eb) return ea.ms - eb.ms;
-      return sortServices(a, b);
+      return byFrequencyThenNumber(a, b);
     });
-    const hiddenCount = sortedServices.length - COLLAPSED_ROUTE_LIMIT;
+    const hiddenCount = sortedEntries.length - COLLAPSED_ROUTE_LIMIT;
     const isExpanded = expandedGroups.has(groupKey);
-    const visibleServices = isExpanded
-      ? sortedServices
-      : sortedServices.slice(0, COLLAPSED_ROUTE_LIMIT);
+    const visibleEntries = isExpanded
+      ? sortedEntries
+      : sortedEntries.slice(0, COLLAPSED_ROUTE_LIMIT);
 
     return (
       <p
         class={`services-list ${isLoading ? 'loading' : ''}`}
         style={{ marginTop: '4px' }}
       >
-        {visibleServices.map((service) => (
+        {visibleEntries.map(({ service, eta }) => (
           <>
             <a
               href={makeServiceHref(service)}
@@ -485,8 +656,8 @@ export default function BusServicesArrival({
                   : ''
               }`}
             >
-              {service}
-              {renderETA(service)}
+              {routeNo(service)}
+              {renderETA(eta)}
             </a>{' '}
           </>
         ))}
@@ -495,7 +666,7 @@ export default function BusServicesArrival({
             type="button"
             class="service-tag-toggle"
             aria-expanded={isExpanded}
-            onClick={() => toggleGroupExpanded(groupKey)}
+            onClick={(e) => toggleGroupExpanded(groupKey, e.currentTarget)}
           >
             {isExpanded ? 'Show less' : `Show ${hiddenCount} more`}
           </button>
@@ -510,14 +681,26 @@ export default function BusServicesArrival({
       <p class="service-destination-info">
         <strong>{dest.name}</strong>
       </p>
-      {renderServiceTags(dest.services, `${bucket}:${dest.id}`)}
+      {renderServiceTags(
+        dest.services.map(({ service, destName }) => ({
+          service,
+          destName,
+          eta: getServiceETA(service, destName),
+        })),
+        `${bucket}:${dest.id}`,
+      )}
     </div>
   );
 
   // Helper component to render a service list (for fallback when no destination groups)
-  const renderServiceList = (serviceList) => (
+  const renderServiceList = (
+    serviceList,
+    compare = (a, b) => sortServices(a.service, b.service),
+  ) => (
     <p class={`services-list ${isLoading ? 'loading' : ''}`}>
-      {serviceList.map((service) => (
+      {[...serviceList]
+        .sort(compare)
+        .map(({ service }) => (
         <>
           <a
             href={makeServiceHref(service)}
@@ -527,9 +710,9 @@ export default function BusServicesArrival({
                 : ''
             }`}
           >
-            {service}
-            {servicesIssues.includes(service) && ' ⚠️'}
-            {renderETA(service)}
+            {routeNo(service)}
+            {servicesIssues.includes(routeNo(service)) && ' ⚠️'}
+            {renderETA(getServiceETA(service))}
           </a>{' '}
         </>
       ))}
@@ -558,13 +741,13 @@ export default function BusServicesArrival({
             return (
               <div class="service-arrival-group">
                 {matchingStopGroups.map(({ stopName, services: svc }) => {
-                  const withETA = svc.filter((s) => servicesArrivals[s]);
+                  const withETA = svc.filter((s) => s.eta);
                   return withETA.length > 0
                     ? renderDestGroup(stopName, withETA, 'withETA')
                     : null;
                 })}
                 {matchingStopGroups.map(({ stopName, services: svc }) => {
-                  const withoutETA = svc.filter((s) => !servicesArrivals[s]);
+                  const withoutETA = svc.filter((s) => !s.eta);
                   return withoutETA.length > 0
                     ? renderDestGroup(stopName, withoutETA, 'withoutETA')
                     : null;
@@ -620,7 +803,10 @@ export default function BusServicesArrival({
 
               {groupedByDestination.noETAServices.length > 0 && (
                 <div class="service-arrival-group">
-                  {renderServiceList(groupedByDestination.noETAServices)}
+                  {renderServiceList(
+                    groupedByDestination.noETAServices,
+                    byFrequencyThenNumber,
+                  )}
                 </div>
               )}
             </>

@@ -68,6 +68,11 @@ import {
 } from './utils/vehicleLookup';
 import VehicleChip from './components/VehicleChip';
 import VehiclePanel, { buildRouteVehicleView } from './components/VehiclePanel';
+import {
+  assignRouteKeys,
+  pickRouteKeys,
+  tagArrivals,
+} from './utils/direction';
 import { setRafInterval, clearRafInterval } from './utils/rafInterval';
 import { stopMetrics, routeMetrics } from './utils/metricsPage';
 import {
@@ -95,7 +100,7 @@ import { CLOSE_SVG } from './components/CloseControl';
 import GeolocateControl, { GEOLOCATE_SVG } from './components/GeolocateControl';
 import BetweenRoutes, { sortAndFilterResults } from './components/BetweenRoutes';
 import ScrollableContainer from './components/ScrollableContainer';
-import StopsList from './components/StopsList.jsx';
+import StopsList, { matchVehicle } from './components/StopsList.jsx';
 import LiveDataIndicator from './components/LiveDataIndicator.jsx';
 
 import stopImagePath from './images/stop.png';
@@ -107,6 +112,8 @@ import busTinyImagePath from './images/bus-tiny-map.png';
 import metroStationSdfPath from './images/metro-station-sdf.svg';
 import railStationPath from './images/rail-station.svg';
 import monorailStationPath from './images/monorail-station.svg';
+import { routeNo, routeKeysByNo } from './utils/routeKey';
+import { getRouteViews, linesForPaths } from './utils/routeVariants';
 
 let city = getCurrentCity();
 if (city === 'all' && !isAlphaEnabled()) {
@@ -896,10 +903,22 @@ const findServiceKey = (key) => {
   // First try exact match
   if (servicesData[key]) return key;
   // Use pre-built map for O(1) lookup
-  if (normalizedServiceKeyMap) {
-    return normalizedServiceKeyMap.get(normalizeName(key, city)) || null;
-  }
-  return null;
+  const normalized = normalizedServiceKeyMap?.get(normalizeName(key, city));
+  if (normalized) return normalized;
+  // A bare number shared by several routes opens the first of them.
+  return routeKeysByNo(servicesData).get(String(key))?.[0] || null;
+};
+
+/** The route a live vehicle is running, from its number and stops. */
+const findVehicleServiceKey = (info) => {
+  if (!info?.routeNo) return null;
+  const shared = routeKeysByNo(servicesData).get(String(info.routeNo));
+  if (!shared) return findServiceKey(String(info.routeNo));
+  return pickRouteKeys(
+    shared,
+    { stops: info.stops?.map((s) => s.stopId), routeId: info.routeId },
+    servicesData,
+  )[0];
 };
 
 /**
@@ -1543,6 +1562,8 @@ const App = () => {
   const [intersectStops, setIntersectStops] = useState([]);
   const [allModePreindexed, setAllModePreindexed] = useState(false);
   const [routeServices, setRouteServices] = useState([]);
+  // The stop-sequence view picked on a route page; null shows the default.
+  const [variantChoice, setVariantChoice] = useState(null);
   const [routeVehicles, setRouteVehicles] = useState([]);
   const [routeLiveStatus, setRouteLiveStatus] = useState({
     loading: false,
@@ -2264,6 +2285,70 @@ const App = () => {
     );
   };
 
+  // Highlights, draws and frames one view of a route's stop sequences.
+  const drawRouteView = (service, views, index, schedule) => {
+    const { paths } = views[index];
+    const endStops = new Set(paths.flatMap((p) => [p[0], p[p.length - 1]]));
+    const routeStops = [...new Set(paths.flat())].filter((s) => stopsData[s]);
+
+    map.getSource('stops-highlight')?.setData({
+      type: 'FeatureCollection',
+      features: routeStops.map((stop) => {
+        const { name, left, coordinates } = stopsData[stop];
+        return {
+          type: 'Feature',
+          id: encode(stop),
+          properties: {
+            name,
+            number: stop,
+            type: endStops.has(stop) ? 'end' : null,
+            left,
+          },
+          geometry: { type: 'Point', coordinates },
+        };
+      }),
+    });
+
+    const bounds = new maplibregl.LngLatBounds();
+    routeStops.forEach((stop) => bounds.extend(stopsData[stop].coordinates));
+
+    schedule(() => {
+      let geometries = (routesData[service] || []).map((r) => decodePolyline(r));
+      if (views.length > 1) {
+        const lines = linesForPaths(
+          paths,
+          geometries.map((g) => g.coordinates),
+          stopsData,
+        );
+        geometries = geometries.filter((g) => lines.includes(g.coordinates));
+      }
+      map.getSource('routes')?.setData({
+        type: 'FeatureCollection',
+        features: geometries.map((geometry) => ({
+          type: 'Feature',
+          properties: {},
+          geometry,
+        })),
+      });
+      if (bounds.isEmpty()) return;
+      map.fitBounds(bounds, {
+        padding: BREAKPOINT()
+          ? {
+              top: 80,
+              right: (servicePopover.current?.offsetWidth || 320) + 80,
+              bottom: 80,
+              left: 80,
+            }
+          : {
+              top: 80,
+              right: 80,
+              bottom: (paneOrOffsetHeight(servicePopover.current) || 200) + 20,
+              left: 80,
+            },
+      });
+    });
+  };
+
   const previewRoute = (service) => {
     if (IS_ALL_MODE) return; // later implement preview route
     cancelAnimationFrame(previewRAF);
@@ -2694,6 +2779,8 @@ const App = () => {
         if (renderSeq === routeRenderSeq.current) callback();
       });
 
+    setVariantChoice(null);
+
     // Read before the resets below clear it: was a route on screen when this
     // navigation started? Tapping a row in a route list tears that view down,
     // but the stop it lands on is still one the user was reading the route
@@ -2756,7 +2843,7 @@ const App = () => {
         // A transient failure on a refresh keeps what's already shown.
         if (!info && !notFound && !isFirst) return;
 
-        const svc = info?.routeNo ? findServiceKey(String(info.routeNo)) : null;
+        const svc = findVehicleServiceKey(info);
         const estimated =
           info && !info.location ? estimateLocationFromStops(info.stops, coordsFor) : null;
         const position = info?.location || estimated;
@@ -3007,11 +3094,11 @@ const App = () => {
             if (allSvcNums.length === 1) {
               const svcName = Object.values(cityEntries)[0]?.servicesData?.[allSvcNums[0]]?.name || '';
               setHead({
-                title: ['service.title', { serviceNumber: allSvcNums[0], serviceName: svcName }],
+                title: ['service.title', { serviceNumber: routeNo(allSvcNums[0]), serviceName: svcName }],
                 url: `/all/services/${route.value}`,
               });
             } else {
-              const serviceNumbersNames = allSvcNums.join(', ');
+              const serviceNumbersNames = allSvcNums.map(routeNo).join(', ');
               setHead({
                 title: ['service.titleMultiple', { serviceNumbersNames }],
                 url: `/all/services/${route.value}`,
@@ -3023,6 +3110,18 @@ const App = () => {
               if (map.getLayer(`stops-${c}`)) map.setLayoutProperty(`stops-${c}`, 'visibility', 'none');
               if (map.getLayer(`stops-icon-${c}`)) map.setLayoutProperty(`stops-icon-${c}`, 'visibility', 'none');
             });
+
+            const singleViews =
+              allSvcNums.length === 1
+                ? getRouteViews(
+                    getServiceRoutes(servicesData[primarySvcNum]),
+                    stopsData,
+                  )
+                : [];
+            if (singleViews.length > 1) {
+              drawRouteView(primarySvcNum, singleViews, 0, scheduleRouteFrame);
+              return;
+            }
 
             // Draw all route lines
             scheduleRouteFrame(() => {
@@ -3310,7 +3409,7 @@ const App = () => {
             title: [
               'service.title',
               {
-                serviceNumber: service,
+                serviceNumber: routeNo(service),
                 serviceName: name,
               },
             ],
@@ -3320,81 +3419,15 @@ const App = () => {
           setShowServicePopover(true);
 
           // Show stops of the selected service
-          if (routes.length > 0 && routes[0] && routes[0].length > 0) {
-            const endStops = new Set([
-              routes[0][0],
-              routes[0][routes[0].length - 1],
-            ]);
-            if (routes[1] && routes[1].length > 0)
-              endStops.add(routes[1][0]).add(routes[1][routes[1].length - 1]);
-            let routeStops = [...new Set([...routes[0], ...(routes[1] || [])])]; // Merge and unique
-
-            // Fit map to route bounds
-            const bounds = new maplibregl.LngLatBounds();
-            routeStops.forEach((stop) => {
-              const { coordinates } = stopsData[stop];
-              bounds.extend(coordinates);
-            });
-            scheduleRouteFrame(() => {
-              const mobileBottomPad = paneOrOffsetHeight(servicePopover.current) + 20;
-              map.fitBounds(bounds, {
-                padding: BREAKPOINT()
-                  ? {
-                      top: 80,
-                      right: servicePopover.current.offsetWidth + 80,
-                      bottom: 80,
-                      left: 80,
-                    }
-                  : {
-                      top: 80,
-                      right: 80,
-                      bottom: mobileBottomPad,
-                      left: 80,
-                    },
-              });
-            });
-
-            map.getSource('stops-highlight').setData({
-              type: 'FeatureCollection',
-              features: routeStops.map((stop, i) => {
-                const { name, left } = stopsData[stop];
-                return {
-                  type: 'Feature',
-                  id: encode(stop),
-                  properties: {
-                    name,
-                    number: stop,
-                    type: endStops.has(stop) ? 'end' : null,
-                    left,
-                  },
-                  geometry: {
-                    type: 'Point',
-                    coordinates: stopsData[stop].coordinates,
-                  },
-                };
-              }),
-            });
-
-            // Show routes
-            scheduleRouteFrame(() => {
-              const routes = routesData[service];
-              const geometries = routes.map((route) => decodePolyline(route));
-              map.getSource('routes').setData({
-                type: 'FeatureCollection',
-                features: geometries.map((geometry) => ({
-                  type: 'Feature',
-                  properties: {},
-                  geometry,
-                })),
-              });
-            });
-
+          const views = getRouteViews(routes, stopsData);
+          if (views.length) {
+            drawRouteView(service, views, 0, scheduleRouteFrame);
           }
         } else {
           const serviceNumbersNames = services
             .map((s) => {
               const { name } = servicesData[s];
-              return `${s}: ${name}`;
+              return `${routeNo(s)}: ${name}`;
             })
             .join(', ');
           setHead({
@@ -3501,7 +3534,7 @@ const App = () => {
                 type: 'Feature',
                 id: encode(sg.service),
                 properties: {
-                  service: sg.service,
+                  service: routeNo(sg.service),
                 },
                 geometry: sg.geometry,
               })),
@@ -3652,7 +3685,7 @@ const App = () => {
                 type: 'Feature',
                 id: encode(sg.service),
                 properties: {
-                  service: sg.service,
+                  service: routeNo(sg.service),
                 },
                 geometry: sg.geometry,
               })),
@@ -3907,8 +3940,15 @@ const App = () => {
                       .filter(
                         (s) => s.next || (s.arrivals && s.arrivals.length > 0),
                       );
-                    arrivalData =
-                      filtered.length > 0 ? filtered : data.services;
+                    arrivalData = assignRouteKeys(
+                      filtered.length > 0 ? filtered : data.services,
+                      {
+                        stopId: startStopNumber,
+                        servicesData,
+                        getName: (id) => stopsData[id]?.name,
+                        aliases: cityConfig.destinationAliases,
+                      },
+                    );
                     availableServices =
                       extractServicesFromArrivals(arrivalData);
                   }
@@ -3978,6 +4018,17 @@ const App = () => {
               console.log('Schedule fetch failed:', error);
             }
           }
+
+          // Note which way each bus is going, so one heading the other way
+          // doesn't count towards the destination.
+          arrivalData =
+            arrivalData &&
+            tagArrivals(arrivalData, {
+              stopId: startStopNumber,
+              servicesData,
+              getName: (id) => stopsData[id]?.name,
+              aliases: cityConfig?.destinationAliases,
+            });
 
           // Route-finding (proximity expansion + intersection) runs in the worker.
           // A location endpoint's own candidate cluster replaces the worker's
@@ -6016,7 +6067,7 @@ const App = () => {
           const matched = allModeServicesIdx
             .filter(
               (s) =>
-                stripRouteHyphens(s.number.toLowerCase()).includes(q) ||
+                stripRouteHyphens(routeNo(s.number).toLowerCase()).includes(q) ||
                 stripRouteHyphens(s.name.toLowerCase()).includes(q),
             )
             .sort((a, b) => compareCityPriority(a.city, b.city))
@@ -6308,6 +6359,7 @@ const App = () => {
       map,
       setRafInterval,
       clearRafInterval,
+      getServicesData: () => servicesData,
     });
 
     // Subscribe to vehicle updates
@@ -6426,6 +6478,7 @@ const App = () => {
             ? stop.services
                 .filter((svc) => routeServices.includes(svc))
                 .sort(sortServices)
+                .map(routeNo)
                 .join(' ')
             : null;
         return { id: s, stop, stopCity, servicesLabel };
@@ -6574,7 +6627,7 @@ const App = () => {
                               class="service-tag"
                               data-service={service}
                             >
-                              {service}
+                              {routeNo(service)}
                               <span
                                 class="close"
                                 title="Remove this service"
@@ -6703,7 +6756,7 @@ const App = () => {
                         class="service-tag"
                         data-service={service}
                       >
-                        {service}
+                        {routeNo(service)}
                       </a>
                     ))}
                   </div>
@@ -6883,7 +6936,7 @@ const App = () => {
                             onMouseEnter={() => previewRoute(s.number)}
                             onMouseLeave={unpreviewRoute}
                           >
-                            <b class="service-tag">{s.number}</b> {s.name}
+                            <b class="service-tag">{routeNo(s.number)}</b> {s.name}
                           </a>
                           <label hidden={!isServicePage}>
                             <input
@@ -7217,7 +7270,7 @@ const App = () => {
                             : `#${route.cityPrefix}/services/${encodeURIComponent(svc)}`}
                           class="service-tag"
                         >
-                          {svc}
+                          {routeNo(svc)}
                         </a>
                       ))}
                     </div>
@@ -7280,6 +7333,34 @@ const App = () => {
               ? buildRouteVehicleView(t, vehiclePanel.info, (id) => !!vehicleStopsData[id])
               : null;
 
+            const views = getRouteViews(routes, vehicleStopsData);
+            // The vehicle page opens on the view its vehicle is running.
+            let defaultView = 0;
+            if (vehicleView?.vehicles.length) {
+              const [vehicle] = vehicleView.vehicles;
+              // Of the sequences it fits, the one with the fewest other
+              // stops between its first and last known ones.
+              const span = (path) => {
+                const at = vehicle.upcomingStops
+                  .map((id) => path.indexOf(id))
+                  .filter((i) => i >= 0);
+                return Math.max(...at) - Math.min(...at);
+              };
+              const [best] = (matchVehicle(routes, vehicle) || []).sort(
+                (a, b) => span(a) - span(b),
+              );
+              const found = views.findIndex(({ paths }) =>
+                paths.some((p) => p.join() === best?.join()),
+              );
+              if (found > 0) defaultView = found;
+            }
+            const viewIndex =
+              variantChoice?.service === routeServices[0] &&
+              views[variantChoice.index]
+                ? variantChoice.index
+                : defaultView;
+            const shownRoutes = views[viewIndex]?.paths || routes;
+
             return (
               <>
                 <header>
@@ -7287,14 +7368,14 @@ const App = () => {
                     <div class="service-header-row">
                       <h1 class="vehicle-header">
                         <VehicleChip number={vehiclePanel.info.vehicleNumber} size="lg" />
-                        <b class="service-tag">{routeServices[0]}</b>
+                        <b class="service-tag">{routeNo(routeServices[0])}</b>
                       </h1>
                       <LiveDataIndicator source={vehiclePanel.info.source} />
                     </div>
                   ) : (
                     <div class="service-header-row">
                       <h1>
-                        <b class="service-tag">{routeServices[0]}</b>
+                        <b class="service-tag">{routeNo(routeServices[0])}</b>
                         {serviceData.name}
                       </h1>
                       {/* Unlike the stop popover, nothing here degrades to a
@@ -7323,7 +7404,7 @@ const App = () => {
                       count: routes.length,
                     })}{' '}
                     ∙{' '}
-                    {routes
+                    {shownRoutes
                       .map((route) =>
                         t('glossary.nStops', { count: route.length }),
                       )
@@ -7339,8 +7420,33 @@ const App = () => {
                       title={t('multiRoute.addRoute')}
                     />
                   </h2>
+                  {views.length > 1 && routeServices.length === 1 && (
+                    <select
+                      class="route-view-switcher"
+                      aria-label="Stop sequence"
+                      value={String(viewIndex)}
+                      onChange={(e) => {
+                        const index = Number(e.target.value);
+                        setVariantChoice({ service: routeServices[0], index });
+                        drawRouteView(
+                          routeServices[0],
+                          views,
+                          index,
+                          requestAnimationFrame,
+                        );
+                      }}
+                    >
+                      {views.map(({ label }, i) => (
+                        <option key={label} value={String(i)}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <StopsList
-                    routes={routes}
+                    key={`${routeServices[0]}-${viewIndex}`}
+                    routes={shownRoutes}
+                    allRoutes={routes}
                     stopsData={IS_ALL_MODE
                       ? (cityDataMap.get(route.value?.split('^')[0])?.stopsData ?? stopsData)
                       : stopsData}

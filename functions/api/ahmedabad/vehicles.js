@@ -14,7 +14,7 @@
  * what the dedicated /vehicle endpoint already does.
  */
 import { occupancyToLoad } from '../vehicle.js';
-import { fetchGtfsRtFeed, matchesRouteId } from './ahmedabad-rt.js';
+import { endpointsForRouteId, fetchGtfsRtFeed, matchesRouteId } from './ahmedabad-rt.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -75,8 +75,15 @@ export async function onRequest(context) {
           vehicleNumber: v.vehicleLabel || v.vehicleId,
           location: { lat: v.lat, lng: v.lng },
           heading: v.bearing || null,
+          // The feed's route_id is per direction; the frontend draws the vehicle
+          // only in the column that runs from origin to terminus.
+          ...endpointsForRouteId(v.routeId),
           lastRefreshMs: v.timestamp ? v.timestamp * 1000 : null,
           stops: resolveStopPlacement(tripUpdateByVehicle.get(v.vehicleId) || tripUpdateByVehicle.get(v.vehicleLabel), nowSec),
+          // In travel order; tells the frontend which direction this vehicle runs.
+          upcomingStops:
+            (tripUpdateByVehicle.get(v.vehicleId) || tripUpdateByVehicle.get(v.vehicleLabel))
+              ?.stopTimeUpdates.map((s) => s.stopId) || [],
           // Only when the feed itself reports occupancy (it doesn't today).
           ...(load && { load }),
         };

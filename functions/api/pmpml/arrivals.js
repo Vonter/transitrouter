@@ -112,7 +112,7 @@ function convertTripUpdatesToServices(tripUpdates, stationId, vehicleLocations) 
   const servicesMap = new Map();
 
   for (const tu of tripUpdates) {
-    for (const stu of tu.stopTimeUpdates) {
+    for (const [stopIdx, stu] of tu.stopTimeUpdates.entries()) {
       if (stu.stopId !== stationId) continue;
 
       const eventTime = stu.arrival?.time ?? stu.departure?.time;
@@ -122,7 +122,9 @@ function convertTripUpdatesToServices(tripUpdates, stationId, vehicleLocations) 
       if (duration_ms < 0 || duration_ms > MAX_MS) continue;
 
       const routeName = (tu.routeId && ROUTE_ID_TO_NAME[tu.routeId]) || tu.routeId;
-      const key = routeName || tu.tripId;
+      const lastStopId = tu.stopTimeUpdates[tu.stopTimeUpdates.length - 1]?.stopId;
+      // One entry per direction, so neither crowds out the other's arrivals.
+      const key = `${routeName || tu.tripId}|${lastStopId}`;
       if (!servicesMap.has(key)) {
         servicesMap.set(key, { no: routeName || tu.tripId, destination: null, trips: [] });
       }
@@ -137,6 +139,7 @@ function convertTripUpdatesToServices(tripUpdates, stationId, vehicleLocations) 
         visit_number: 1,
         origin_code: '',
         destination_code: null,
+        upcoming_stops: tu.stopTimeUpdates.slice(stopIdx).map((s) => s.stopId),
         vehicle_id: tu.vehicleId,
         bus_no: tu.vehicleId,
         location,

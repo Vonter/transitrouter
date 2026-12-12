@@ -66,11 +66,12 @@ export function listActiveVehicles({ vehicles, tripUpdates }) {
 /**
  * Builds vehicle info, or null if the vehicle isn't in the feed.
  * opts.resolveRouteNo(routeId) -> public route number (default: routeId)
+ * opts.resolveRouteId(routeId) -> route_id in local terms (default: as-is)
  * opts.mapStopId(stopId, routeId) -> stop id in local terms (default: as-is)
  * opts.source -> 'gtfs-rt' (default) or 'api', named in the frontend's live-data indicator
  */
 export function buildVehicleInfo({ vehicles, tripUpdates }, vehicleKey, opts = {}) {
-  const { resolveRouteNo = (r) => r, mapStopId = (s) => s } = opts;
+  const { resolveRouteNo = (r) => r, resolveRouteId = (r) => r, mapStopId = (s) => s } = opts;
   const position = vehicles.find((v) => keysOf(v).includes(vehicleKey));
   const tripUpdate = tripUpdates.find((t) => keysOf(t).includes(vehicleKey));
   if (!position && !tripUpdate) return null;
@@ -82,7 +83,7 @@ export function buildVehicleInfo({ vehicles, tripUpdates }, vehicleKey, opts = {
   const info = {
     vehicleId: base.vehicleId || base.vehicleLabel,
     vehicleNumber: base.vehicleLabel || base.vehicleId,
-    routeId,
+    routeId: routeId ? resolveRouteId(routeId) : null,
     routeNo: routeId ? resolveRouteNo(routeId) || null : null,
     tripId: position?.tripId || tripUpdate?.tripId || null,
     location:

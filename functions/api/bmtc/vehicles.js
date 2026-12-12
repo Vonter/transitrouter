@@ -198,6 +198,18 @@ function matchGtfsRtVehicles({ vehicles, tripUpdates }, routeId, routeText, namm
   const stopIndex = getRouteStopIndex(BLR_ID_MAPPING);
   const nowSec = Date.now() / 1000;
 
+  // The trip's remaining stops in local ids, in travel order.
+  const upcomingStopsFor = (v) => {
+    const tu = tripUpdateByVehicle.get(v.vehicleId) || tripUpdateByVehicle.get(v.vehicleLabel);
+    return (tu?.stopTimeUpdates || []).flatMap(({ stopId }) => {
+      for (const { nammaBmtcRouteId } of nammaBmtcRoutes) {
+        const local = stopIndex.get(nammaBmtcRouteId)?.get(stopId);
+        if (local) return [local];
+      }
+      return [];
+    });
+  };
+
   const nextStopFor = (v) => {
     const tu = tripUpdateByVehicle.get(v.vehicleId) || tripUpdateByVehicle.get(v.vehicleLabel);
     const next = tu?.stopTimeUpdates?.[0];
@@ -225,6 +237,7 @@ function matchGtfsRtVehicles({ vehicles, tripUpdates }, routeId, routeText, namm
         eta: etaSeconds,
         schedule: { arrivalTime: null, departureTime: null, tripStartTime: null, tripEndTime: null },
         actual: { arrivalTime: null, departureTime: null },
+        upcomingStops: upcomingStopsFor(v),
         stops: {
           last: null, current: null, next: null,
           lastLocationId: null, currentLocationId: null, nextLocationId: localStopId,

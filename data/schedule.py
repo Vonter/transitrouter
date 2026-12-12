@@ -8,6 +8,7 @@ from typing import Dict, List, Tuple, Optional
 from collections import defaultdict
 
 from utils import (
+    build_route_keys,
     read_gtfs_file,
     find_gtfs_files,
     load_gtfs_data_from_multiple_files
@@ -32,21 +33,6 @@ def build_route_lookup(routes_df: pl.DataFrame) -> Dict[str, str]:
         routes_with_names['route_id'].to_list(),
         routes_with_names['route_long_name'].to_list()
     ))
-
-
-def build_short_name_lookup(routes_df: pl.DataFrame) -> Dict[str, str]:
-    """Build a dictionary mapping route_id to route_short_name for fast lookup."""
-    if 'route_short_name' not in routes_df.columns:
-        return {}
-    rows = routes_df.select([
-        'route_id',
-        pl.col('route_short_name').fill_null('').cast(pl.Utf8)
-    ])
-    return {
-        row['route_id']: row['route_short_name']
-        for row in rows.iter_rows(named=True)
-        if row['route_short_name']
-    }
 
 
 def compute_directions_from_names(trips_df: pl.DataFrame, route_lookup: Dict[str, str]) -> List[str]:
@@ -265,9 +251,9 @@ def process_schedules(gtfs_paths: list[str], output_dir: str, min_trips: int = D
     trips_df = gtfs_data['trips']
     stop_times_df = gtfs_data['stop_times']
     
-    # Build route_id -> route_short_name lookup
-    print("Building route short name lookup...")
-    short_name_lookup = build_short_name_lookup(routes_df)
+    # route_id -> app route key, from the unfiltered feed (as routes.py does)
+    print("Building route key lookup...")
+    route_keys = build_route_keys(routes_df, trips_df)
 
     # Prepare trips with standardized directions
     print("Processing trip directions...")
@@ -365,7 +351,7 @@ def process_schedules(gtfs_paths: list[str], output_dir: str, min_trips: int = D
     print("Adding route endpoints to stop data...")
     for stop_id in stop_data:
         for route_dir_key in stop_data[stop_id]:
-            route_id, direction = route_dir_key.split('_', 1)
+            route_id, direction = route_dir_key.rsplit('_', 1)
             origin, destination = endpoints.get((route_id, direction), ('', ''))
             stop_data[stop_id][route_dir_key]['origin'] = origin
             stop_data[stop_id][route_dir_key]['destination'] = destination
@@ -378,13 +364,13 @@ def process_schedules(gtfs_paths: list[str], output_dir: str, min_trips: int = D
         services = []
         
         for route_dir_key, data in routes_data.items():
-            route_id, direction = route_dir_key.split('_', 1)
+            route_id, direction = route_dir_key.rsplit('_', 1)
             
             # Sort trips chronologically
             sorted_trips = sorted(set(data['trips']))  # Remove duplicates and sort
             
             services.append({
-                "no": short_name_lookup.get(route_id, route_id),
+                "no": route_keys.get(route_id, route_id),
                 "origin": data['origin'],
                 "destination": data['destination'],
                 "trips": sorted_trips,
@@ -392,10 +378,12 @@ def process_schedules(gtfs_paths: list[str], output_dir: str, min_trips: int = D
             })
         
         # Sort services by route number (natural sort if possible)
-        try:
-            services.sort(key=lambda x: (int(x['no']) if x['no'].isdigit() else float('inf'), x['no']))
-        except (ValueError, TypeError):
-            services.sort(key=lambda x: x['no'])
+        def number_order(service):
+            key = service['no']
+            number = key.rsplit('@', 1)[0]
+            return (int(number) if number.isdigit() else float('inf'), key)
+
+        services.sort(key=number_order)
         
         # Write JSON file
         output_file = os.path.join(output_dir, f"{stop_id}.json")

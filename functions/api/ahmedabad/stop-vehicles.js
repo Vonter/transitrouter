@@ -6,7 +6,7 @@
  * `routes` are public route numbers, matched via the id mapping against the feed's route_id
  * (see ahmedabad-rt.js) — no id-mapping table, no fallback API.
  */
-import { fetchVehiclePositions, matchesRouteId } from './ahmedabad-rt.js';
+import { endpointsForRouteId, fetchVehiclePositions, matchesRouteId } from './ahmedabad-rt.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -68,6 +68,7 @@ export async function onRequest(context) {
           lng: v.lng,
           bearing: v.bearing || null,
           routeNames: [trainNumber],
+          ...endpointsForRouteId(v.routeId),
         });
       }
     }

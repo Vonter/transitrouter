@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import Fuse from 'fuse.js';
 import fetchCache from './utils/fetchCache';
 import { sortServices } from './utils/bus';
+import { routeNo as displayNo } from './utils/routeKey';
 
 const city = getCurrentCity();
 const dataPath = `/data/${city}`;
@@ -133,7 +134,7 @@ const RouteHeader = ({ routeNo, routeName, backLabel }) => (
   <header class="subpage-header">
     <BackButton onClick={() => history.back()} label={backLabel} />
     <div class="route-timetable-title">
-      <span class="route-badge">{routeNo}</span>
+      <span class="route-badge">{displayNo(routeNo)}</span>
       <span class="route-name">{routeName}</span>
     </div>
   </header>
@@ -211,7 +212,7 @@ function TripGridPage({ stopId, routeNo, stopsData }) {
       <header class="subpage-header">
         <BackButton onClick={() => history.back()} label={t('timetable.backToStop')} />
         <h1 class="subpage-title">
-          <span class="route-badge">{routeNo}</span>
+          <span class="route-badge">{displayNo(routeNo)}</span>
           <span>{t('timetable.preHeading')}<br />{stopFullName(stopsData, stopId)}</span>
         </h1>
       </header>
@@ -509,7 +510,7 @@ function StopTimetablePage({ stopId, stopsData, flData }) {
       return (
         <tbody key={service}>
           <tr class="service-row" onClick={onClick}>
-            <td class="service-name">{service}</td>
+            <td class="service-name">{displayNo(service)}</td>
             <td class="dest-cell">{destNames}</td>
             <td class="time-value headway">{formatHeadway(computeHeadway(count, wd1, wd2))}</td>
             <td class="time-cell"><TimeRanger values={[wd1, wd2]} /></td>
@@ -521,7 +522,7 @@ function StopTimetablePage({ stopId, stopsData, flData }) {
     return (
       <tbody key={service}>
         <tr class="service-row" onClick={onClick}>
-          <td rowspan={rowspan} class="service-name">{service}</td>
+          <td rowspan={rowspan} class="service-name">{displayNo(service)}</td>
           <th><abbr title={t('glossary.weekdays')}>{t('glossary.weekdaysShort')}</abbr></th>
           <td rowspan={rowspan} class="dest-cell">{destNames}</td>
           <td class="time-value headway">{formatHeadway(computeHeadway(count, wd1, wd2))}</td>

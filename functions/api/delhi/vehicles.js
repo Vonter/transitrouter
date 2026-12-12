@@ -54,6 +54,8 @@ export async function onRequest(context) {
       .filter((v) => matchesRouteIds(v, routeIds))
       .map((v) => ({
         vehicleId: v.vehicleId,
+        // Tells apart routes that share a number (DTC and DIMTS).
+        routeId: v.routeId,
         vehicleNumber: v.vehicleLabel || v.vehicleId,
         location: { lat: v.lat, lng: v.lng },
         bearing: v.bearing || null,

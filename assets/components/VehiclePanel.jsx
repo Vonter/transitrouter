@@ -2,6 +2,7 @@ import { h, Fragment } from 'preact';
 import { useTranslation } from 'react-i18next';
 import VehicleChip, { LOAD_LABEL_KEYS } from './VehicleChip';
 import LiveDataIndicator from './LiveDataIndicator';
+import { consistentStopTimes } from '../utils/direction';
 
 const formatTime = (unixSec) =>
   new Date(unixSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -37,24 +38,25 @@ export function formatStopTimeLabel(t, stop, nowMs = Date.now()) {
  * passed, else before the next), plus a time label per stop. Both are empty
  * unless the source gave trip updates that match stops of this route/city.
  *
- * Every known stop gets a label (not just ones near "now") — the feed only
- * ever reports a handful of stops per trip, and one this stale, per
- * formatStopTimeLabel, is still worth showing rather than going blank.
+ * `upcomingStops` (the trip's stops in travel order) lets StopsList put the
+ * vehicle and its times in the one direction it is travelling. Times that
+ * contradict that order are left out; older ones that agree with it are still
+ * worth showing rather than going blank.
  */
 export function buildRouteVehicleView(t, info, isKnownStop, nowMs = Date.now()) {
-  const nowSec = nowMs / 1000;
-  const stops = (info?.stops || [])
-    .filter((s) => s.arrivalTime != null && isKnownStop(s.stopId))
-    .sort((a, b) => a.arrivalTime - b.arrivalTime);
+  const known = (info?.stops || []).filter(
+    (s) => s.arrivalTime != null && isKnownStop(s.stopId),
+  );
+  const { stops, last, next } = consistentStopTimes(known, nowMs / 1000);
   if (!stops.length) return { vehicles: [], stopTimeLabels: {} };
 
+  // A stop visited twice shows its next visit, else its latest one.
   const stopTimeLabels = {};
-  let last = null;
-  let next = null;
+  const upcoming = new Set();
   for (const s of stops) {
+    if (upcoming.has(s.stopId)) continue;
     stopTimeLabels[s.stopId] = formatStopTimeLabel(t, s, nowMs);
-    if (s.arrivalTime <= nowSec) last = s;
-    else if (!next) next = s;
+    if (s.arrivalTime > nowMs / 1000) upcoming.add(s.stopId);
   }
   return {
     vehicles: [
@@ -63,6 +65,7 @@ export function buildRouteVehicleView(t, info, isKnownStop, nowMs = Date.now()) 
         vehicleNumber: info.vehicleNumber,
         serviceType: null,
         load: info.load,
+        upcomingStops: known.map((s) => s.stopId),
         stops: {
           lastLocationId: last?.stopId ?? null,
           currentLocationId: null,

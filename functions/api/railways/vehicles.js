@@ -78,6 +78,10 @@ export async function onRequest(context) {
           heading: v.bearing || null,
           lastRefreshMs: v.timestamp ? v.timestamp * 1000 : null,
           stops: resolveStopPlacement(tripUpdateByVehicle.get(v.vehicleId) || tripUpdateByVehicle.get(v.vehicleLabel), nowSec),
+          // In travel order; tells the frontend which direction this vehicle runs.
+          upcomingStops:
+            (tripUpdateByVehicle.get(v.vehicleId) || tripUpdateByVehicle.get(v.vehicleLabel))
+              ?.stopTimeUpdates.map((s) => s.stopId) || [],
           // Only when the feed itself reports occupancy (it doesn't today).
           ...(load && { load }),
         };

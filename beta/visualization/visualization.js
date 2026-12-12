@@ -3,6 +3,7 @@ import MapboxLayer from '@deck.gl/mapbox/dist/mapbox-layer';
 import SolidPolygonLayer from '@deck.gl/layers/dist/solid-polygon-layer/solid-polygon-layer';
 import PathLayer from '@deck.gl/layers/dist/path-layer/path-layer';
 import { sortServices } from '../../assets/utils/bus';
+import { routeNo } from '../../assets/utils/routeKey';
 import fetchCache from '../../assets/utils/fetchCache';
 import {
   AVAILABLE_CITIES,
@@ -280,7 +281,7 @@ map.on('load', async () => {
         ${routesList
           .map(
             (number) =>
-              `<li><a href="#services/${number}" class="number">${number}</a></li>`,
+              `<li><a href="#services/${number}" class="number">${routeNo(number)}</a></li>`,
           )
           .join('')}
       </ul>
@@ -362,7 +363,7 @@ map.on('load', async () => {
     } else if (type === 'services') {
       showService(number);
       $status.hidden = false;
-      $status.innerHTML = `<span>Bus service ${number}</span> ${closeHTML}`;
+      $status.innerHTML = `<span>Bus service ${routeNo(number)}</span> ${closeHTML}`;
     } else {
       showStop(null);
       $status.hidden = true;

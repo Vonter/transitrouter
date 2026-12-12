@@ -1,5 +1,7 @@
 import { getApiUrl, isApiDisabled } from '../city-config.js';
 import { LIVE_DATA_MAX_AGE_MS } from './fetchArrivals.js';
+import { pickRouteKeys } from './direction.js';
+import { routeKeysByNo, routeNo } from './routeKey.js';
 
 const recentRequests = new Map();
 const REQUEST_DEDUPE_MS = 2000;
@@ -178,6 +180,7 @@ export function vehiclesToGeoJSON(vehicles) {
  * @param {Object} config.map - Maplibre GL map instance
  * @param {Function} config.setRafInterval - RAF interval setter function
  * @param {Function} config.clearRafInterval - RAF interval clearer function
+ * @param {Function} [config.getServicesData] - Returns services.min.json data
  * @returns {Object} Vehicle tracker instance
  */
 export function createVehicleTracker({
@@ -185,6 +188,7 @@ export function createVehicleTracker({
   map,
   setRafInterval,
   clearRafInterval,
+  getServicesData,
 }) {
   let intervalId = null;
   const trackedServices = new Set(); // Track multiple services
@@ -210,6 +214,21 @@ export function createVehicleTracker({
     statusSubscribers.forEach((callback) => callback(liveStatus));
   }
 
+  // The source answers for a public number; where routes share one, keep the
+  // vehicles that this route can't be ruled out for.
+  function vehiclesOfRoute(vehicles, key) {
+    const servicesData = getServicesData?.();
+    const siblings = routeKeysByNo(servicesData).get(routeNo(key));
+    if (!siblings?.includes(key)) return vehicles;
+    return vehicles.filter((vehicle) =>
+      pickRouteKeys(
+        siblings,
+        { stops: vehicle.upcomingStops, routeId: vehicle.routeId },
+        servicesData,
+      ).includes(key),
+    );
+  }
+
   /**
    * Update vehicles for all tracked services
    */
@@ -228,7 +247,7 @@ export function createVehicleTracker({
           try {
             // Check cache for route ID first
             const cachedRouteId = routeIdCache.get(serviceNumber);
-            const routeIdentifier = cachedRouteId || serviceNumber;
+            const routeIdentifier = cachedRouteId || routeNo(serviceNumber);
 
             const response = await fetchVehicles(
               vehicleTracking.apiPath,
@@ -267,8 +286,9 @@ export function createVehicleTracker({
 
       results.forEach(({ serviceNumber, response }) => {
         if (!response?.vehicles) return;
-        const freshVehicles = response.vehicles.filter(
-          (vehicle) => !isVehicleStale(vehicle),
+        const freshVehicles = vehiclesOfRoute(
+          response.vehicles.filter((vehicle) => !isVehicleStale(vehicle)),
+          serviceNumber,
         );
         currentVehicles.set(serviceNumber, freshVehicles);
         allVehicles.push(...freshVehicles);

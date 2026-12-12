@@ -28,6 +28,13 @@ import Fuse from 'fuse.js';
 import { encode } from './utils/specialID';
 import fetchCache from './utils/fetchCache';
 import { filterStaleArrivalsFromService } from './utils/fetchArrivals';
+import {
+  assignRouteKeys,
+  directionKey,
+  getPaths,
+  resolveArrivals,
+  tripServesStop,
+} from './utils/direction';
 import { upcomingDepartures } from './utils/scheduleArrivals';
 import setIcon from '../utils/setIcon';
 import { stopMetrics } from './utils/metricsPage';
@@ -40,6 +47,7 @@ import busSingleImagePath from './images/bus-single.svg';
 import busDoubleImagePath from './images/bus-double.svg';
 import busBendyImagePath from './images/bus-bendy.svg';
 import busTinyImagePath from './images/bus-tiny-map.png';
+import { routeNo } from './utils/routeKey';
 
 // Constants
 const city = getCurrentCity();
@@ -409,7 +417,7 @@ const fetchAndMergeVehicles = async (services, signal) => {
   if (!apiPath || !services?.length) return null;
 
   const serviceNumbers = [
-    ...new Set(services.map((s) => s.no).filter(Boolean)),
+    ...new Set(services.map((s) => routeNo(s.no)).filter(Boolean)),
   ];
   if (serviceNumbers.length === 0) return null;
 
@@ -873,7 +881,10 @@ const extractVehicles = (services, pinnedServiceNumbers) => {
           trip.vehicleId ||
           `vehicle-${serviceNoStr}-${trip.duration_ms}`,
         vehicleNumber:
-          trip.bus_no || trip.busNo || trip.vehicleNumber || serviceNoStr,
+          trip.bus_no ||
+          trip.busNo ||
+          trip.vehicleNumber ||
+          routeNo(serviceNoStr),
         routeNo: serviceNoStr,
         location,
         heading: trip.heading || null,
@@ -1556,6 +1567,21 @@ function ArrivalTimes() {
     };
   }, [busStop]);
 
+  // Live sources name routes by public number; these are filed by route key.
+  const keyedServices = useMemo(
+    () =>
+      servicesData && stopsData
+        ? services &&
+          assignRouteKeys(services, {
+            stopId: busStop?.code,
+            servicesData,
+            getName: (id) => stopsData[id]?.[2],
+            aliases: cityConfig?.destinationAliases,
+          })
+        : services,
+    [services, servicesData, stopsData, busStop],
+  );
+
   // Render pinned routes and stops
   useEffect(() => {
     const map = mapRef.current;
@@ -1567,7 +1593,9 @@ function ArrivalTimes() {
       try {
         const activePinnedServices = (pinnedServices || []).filter((pinned) => {
           const serviceNoStr = toServiceNoStr(getServiceNo(pinned));
-          return services?.some((s) => toServiceNoStr(s.no) === serviceNoStr);
+          return keyedServices?.some(
+            (s) => toServiceNoStr(s.no) === serviceNoStr,
+          );
         });
 
         if (!activePinnedServices.length) {
@@ -1603,19 +1631,26 @@ function ArrivalTimes() {
         if (stopsSource) clearMapSource(map, 'route-stops');
       }
     })();
-  }, [pinnedServices, services, busStop, servicesData, stopsData, mapLoaded]);
+  }, [
+    pinnedServices,
+    keyedServices,
+    busStop,
+    servicesData,
+    stopsData,
+    mapLoaded,
+  ]);
 
   // Render vehicles
   useEffect(() => {
     const map = mapRef.current;
     const vehiclesSource = map?.getSource('buses-service');
-    if (!map || !vehiclesSource || !services || !pinnedServices?.length) {
+    if (!map || !vehiclesSource || !keyedServices || !pinnedServices?.length) {
       if (map && vehiclesSource) clearMapSource(map, 'buses-service');
       return;
     }
 
     const pinnedServiceNumbers = getPinnedServiceNumbers(pinnedServices);
-    const features = extractVehicles(services, pinnedServiceNumbers);
+    const features = extractVehicles(keyedServices, pinnedServiceNumbers);
     vehiclesSource.setData({ type: 'FeatureCollection', features });
 
     // Clean up vehicle cache
@@ -1629,15 +1664,15 @@ function ArrivalTimes() {
         vehicleLocationCache.current.delete(vehicleId);
       }
     }
-  }, [pinnedServices, services, mapLoaded]);
+  }, [pinnedServices, keyedServices, mapLoaded]);
 
   // Follow vehicle
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !followedVehicleId || !services) return;
+    if (!map || !followedVehicleId || !keyedServices) return;
 
     let vehicleLocation = null;
-    for (const service of services) {
+    for (const service of keyedServices) {
       // Support both old format (next through next5) and new format (arrivals array)
       const trips = service.arrivals || [
         service.next,
@@ -1673,12 +1708,12 @@ function ArrivalTimes() {
         duration: 800,
       });
     }
-  }, [followedVehicleId, services]);
+  }, [followedVehicleId, keyedServices]);
 
   // Toggle pin
   const togglePin = (no, destination = null) => {
-    if (!destination && services) {
-      const service = services.find((s) => s.no === no);
+    if (!destination && keyedServices) {
+      const service = keyedServices.find((s) => s.no === no);
       destination =
         service?.destination || service?.next?.destination_code || null;
     }
@@ -1724,48 +1759,53 @@ function ArrivalTimes() {
 
     const groups = {};
     let maxDuration = 0;
-    // Route numbers that already have live arrivals. Origin-stop schedule entries
-    // only fill in routes missing from the live feed, so any route with a live
-    // ETA is never supplemented (even if live/schedule use different dest codes).
-    const liveServiceNumbers = new Set();
+    // Directions that already have live arrivals. Origin-stop schedule entries
+    // only fill in what's missing from the live feed, so a direction with a
+    // live ETA is never supplemented, while the other direction still can be.
+    const liveDirections = new Set();
+    const context = {
+      stopId: busStop?.code,
+      servicesData,
+      getName: (id) => stopsData?.[id]?.[2],
+      aliases: cityConfig?.destinationAliases,
+    };
 
-    const addService = (service, isOriginSupplement) => {
-      // Support both old format (next through next5) and new format (arrivals array)
-      const arrivals = service.arrivals || [
-        service.next,
-        service.next2,
-        service.next3,
-        service.next4,
-        service.next5,
-      ];
-      if (
-        isOriginSupplement &&
-        liveServiceNumbers.has(toServiceNoStr(service.no))
-      )
-        return;
-      const firstArrival = arrivals.find(Boolean);
-      const key = `${service.no}-${service.destination || firstArrival?.destination_code || ''}`;
-      if (!groups[key]) {
-        groups[key] = {
-          no: service.no,
-          destination: service.destination || firstArrival?.destination_code,
-          frequency: 0,
-          buses: [],
-        };
+    const addServices = (list, isOriginSupplement) => {
+      // Handles both formats (next through next5, or an arrivals array).
+      const { trips, unresolved } = resolveArrivals(list, context);
+      if (unresolved) {
+        console.debug(
+          `${city}: ${unresolved} arrivals at ${busStop?.code} have no known direction`,
+        );
       }
-      arrivals.filter(Boolean).forEach((bus) => {
+      trips.forEach((bus) => {
+        const key = directionKey(bus.no, bus.destinationName);
+        if (isOriginSupplement && liveDirections.has(key)) return;
+        if (!groups[key]) {
+          groups[key] = {
+            key,
+            no: bus.no,
+            destination: bus.destination || bus.destinationName,
+            destinationName: bus.destinationName,
+            frequency: 0,
+            buses: [],
+          };
+        }
         groups[key].buses.push(bus);
+        groups[key].frequency++;
         if (bus.duration_ms && bus.duration_ms > maxDuration) {
           maxDuration = bus.duration_ms;
         }
+        if (!isOriginSupplement) liveDirections.add(key);
       });
-      groups[key].frequency += service.frequency || 0;
-      if (!isOriginSupplement)
-        liveServiceNumbers.add(toServiceNoStr(service.no));
     };
 
-    services.forEach((service) => addService(service, false));
-    originSchedule.forEach((service) => addService(service, true));
+    // Directions need the route and stop data to be told apart.
+    if (!servicesData || !stopsData) {
+      return { groupedServices: [], maxDuration_ms: 0 };
+    }
+    addServices(services, false);
+    addServices(originSchedule, true);
 
     // Only keep groups that have at least one bus within maxArrivalTime
     const withUpcoming = Object.values(groups).filter((g) =>
@@ -1788,61 +1828,54 @@ function ArrivalTimes() {
       groupedServices: sorted,
       maxDuration_ms: Math.max(maxDuration, minDuration),
     };
-  }, [services, originSchedule, pinnedSet]);
+  }, [
+    services,
+    originSchedule,
+    pinnedSet,
+    servicesData,
+    stopsData,
+    busStop,
+  ]);
 
-  // Build a Fuse index over all downstream stop names for this stop.
+  // Build a Fuse index over all downstream stop names for this stop, across
+  // every path of each listed route.
   // Rebuilt only when the set of routes or stop data changes (not on every filter keystroke).
+  const downstreamByRoute = useMemo(() => {
+    if (!servicesData || !busStop) return null;
+    const result = new Map();
+    groupedServices.forEach(({ no, buses }) => {
+      const ids = result.get(no) || new Set();
+      getPaths(servicesData[no]).forEach(({ stops }) => {
+        const i = stops.indexOf(String(busStop.code));
+        if (i > -1) stops.slice(i + 1).forEach((id) => ids.add(id));
+      });
+      // Stops a live trip lists beyond this one (diversions, new routes).
+      buses.forEach(({ stops }) => {
+        const i = stops.map(String).indexOf(String(busStop.code));
+        if (i > -1) stops.slice(i + 1).forEach((id) => ids.add(String(id)));
+      });
+      result.set(no, ids);
+    });
+    return result;
+  }, [groupedServices, servicesData, busStop]);
+
   const destFuse = useMemo(() => {
-    if (!servicesData || !busStop || !stopsData) return null;
+    if (!downstreamByRoute || !stopsData) return null;
     const names = new Set();
-    groupedServices.forEach(({ no, destination }) => {
-      const serviceData = servicesData[no];
-      if (!serviceData) return;
-      let downstreamStops = null;
-      const exactVariations = destination ? serviceData[destination] : null;
-      if (exactVariations) {
-        for (const route of exactVariations) {
-          const idx = route.indexOf(busStop.code);
-          if (idx !== -1) {
-            downstreamStops = route.slice(idx + 1);
-            break;
-          }
-        }
-      }
-      if (!downstreamStops) {
-        outer: for (const [destCode, variations] of Object.entries(
-          serviceData,
-        )) {
-          if (destCode === 'name' || !Array.isArray(variations)) continue;
-          for (const route of variations) {
-            const idx = route.indexOf(busStop.code);
-            if (idx !== -1) {
-              downstreamStops = route.slice(idx + 1);
-              break outer;
-            }
-          }
-        }
-      }
-      if (!downstreamStops) return;
-      downstreamStops.forEach((stopId) => {
+    downstreamByRoute.forEach((ids) => {
+      ids.forEach((stopId) => {
         const n = stopsData[stopId]?.[2];
         if (n) names.add(n);
       });
     });
     return new Fuse(Array.from(names), { threshold: 0.35 });
-  }, [groupedServices, servicesData, stopsData, busStop]);
+  }, [downstreamByRoute, stopsData]);
 
-  // When filter is active: groups arrival rows by which downstream stop name matched.
-  // Each row may appear under multiple matching stop names.
+  // When filter is active: one row per route under each matched stop name,
+  // holding only the buses that will call there.
   // Returns { matchingStopGroups: [...] } when filter active, or { flatGroups: [...] } otherwise.
   const filteredGroupedServices = useMemo(() => {
-    if (
-      !destFilter.trim() ||
-      !servicesData ||
-      !busStop ||
-      !stopsData ||
-      !destFuse
-    ) {
+    if (!destFilter.trim() || !busStop || !stopsData || !destFuse) {
       return { matchingStopGroups: null, flatGroups: groupedServices };
     }
 
@@ -1853,71 +1886,51 @@ function ArrivalTimes() {
       return { matchingStopGroups: [], flatGroups: null };
     }
 
-    const stopNameToGroups = new Map();
+    const stopNameToRoutes = new Map();
 
     groupedServices.forEach((group) => {
-      const { no, destination } = group;
-      const serviceData = servicesData[no];
-      if (!serviceData) return;
-      // Step 1: Try exact destination key
-      let downstreamStops = null;
-      const exactVariations = destination ? serviceData[destination] : null;
-      if (exactVariations) {
-        for (const route of exactVariations) {
-          const idx = route.indexOf(busStop.code);
-          if (idx !== -1) {
-            downstreamStops = route.slice(idx + 1);
-            break;
-          }
-        }
-      }
-
-      // Step 2: Fallback — scan all destinations for a route containing busStop.code
-      if (!downstreamStops) {
-        outer: for (const [destCode, variations] of Object.entries(
-          serviceData,
-        )) {
-          if (destCode === 'name' || !Array.isArray(variations)) continue;
-          for (const route of variations) {
-            const idx = route.indexOf(busStop.code);
-            if (idx !== -1) {
-              downstreamStops = route.slice(idx + 1);
-              break outer;
-            }
-          }
-        }
-      }
-
-      if (!downstreamStops || downstreamStops.length === 0) return;
-
-      const matchedStopNames = new Set();
-      downstreamStops.forEach((stopId) => {
+      const { no, buses } = group;
+      downstreamByRoute.get(no)?.forEach((stopId) => {
         const stopName = stopsData[stopId]?.[2];
-        if (
-          stopName &&
-          fuzzyMatches.has(stopName) &&
-          !matchedStopNames.has(stopName)
-        ) {
-          matchedStopNames.add(stopName);
-          if (!stopNameToGroups.has(stopName)) {
-            stopNameToGroups.set(stopName, []);
-          }
-          stopNameToGroups.get(stopName).push(group);
+        if (!stopName || !fuzzyMatches.has(stopName)) return;
+        const serving = buses.filter((bus) =>
+          tripServesStop(bus, busStop.code, stopId),
+        );
+        if (!serving.length) return;
+        if (!stopNameToRoutes.has(stopName)) {
+          stopNameToRoutes.set(stopName, new Map());
         }
+        const rows = stopNameToRoutes.get(stopName);
+        if (!rows.has(no)) {
+          rows.set(no, {
+            key: `${no}|to|${stopName}`,
+            no,
+            destination: group.destination,
+            destinationName: null,
+            buses: new Set(),
+          });
+        }
+        serving.forEach((bus) => rows.get(no).buses.add(bus));
       });
     });
 
     return {
-      matchingStopGroups: Array.from(stopNameToGroups.entries())
-        .map(([stopName, groups]) => ({ stopName, groups }))
+      matchingStopGroups: Array.from(stopNameToRoutes.entries())
+        .map(([stopName, rows]) => ({
+          stopName,
+          groups: Array.from(rows.values(), (row) => ({
+            ...row,
+            buses: Array.from(row.buses),
+          })),
+        }))
         .sort((a, b) => b.groups.length - a.groups.length),
       flatGroups: null,
     };
   }, [
     groupedServices,
+    downstreamByRoute,
     destFilter,
     destFilterExact,
-    servicesData,
     stopsData,
     busStop,
     destFuse,
@@ -2160,7 +2173,7 @@ function ArrivalTimes() {
         {services ? (
           (() => {
             const renderGroupRow = (group, nested = false) => {
-              const { no, destination, buses } = group;
+              const { key, no, destination, destinationName, buses } = group;
               const pinned = isPinned(no, pinnedServices);
               const rowClass = [pinned && 'pin', nested && 'stop-match-row']
                 .filter(Boolean)
@@ -2171,7 +2184,7 @@ function ArrivalTimes() {
               const buses1 = sortedBuses.filter((b) => b?.visit_number === 1);
               const buses2 = sortedBuses.filter((b) => b?.visit_number === 2);
               return (
-                <Fragment key={`${no}-${destination}`}>
+                <Fragment key={key}>
                   <tr
                     class={rowClass}
                     onClick={(e) => {
@@ -2179,7 +2192,7 @@ function ArrivalTimes() {
                       togglePin(no, destination);
                     }}
                   >
-                    <th>{no}</th>
+                    <th>{routeNo(no)}</th>
                     <td
                       class={`bus-lane-cell ${buses2.length ? 'multiple' : ''}`}
                     >
@@ -2213,9 +2226,7 @@ function ArrivalTimes() {
                   <tr class={rowClass}>
                     <th colspan="2">
                       <small class="destination">
-                        {(destination && stopsData[destination]?.[2]) ||
-                          destination ||
-                          ''}
+                        {destinationName || ''}
                       </small>
                     </th>
                   </tr>

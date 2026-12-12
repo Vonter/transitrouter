@@ -4,8 +4,10 @@ Common utilities for GTFS processing scripts.
 """
 import csv
 import io
+import re
 import zipfile
 import polars as pl
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List
 
@@ -74,6 +76,45 @@ def read_gtfs_file(zip_path: str, filename: str) -> pl.DataFrame:
             print(f"  Warning: polars rejected {filename} ({e}); "
                   f"retrying with Python's csv module (tolerates malformed quoting)")
             return _read_csv_lenient(z.open(filename), schema_overrides)
+
+
+ROUTE_KEY_SEPARATOR = '@'
+
+
+def build_route_keys(routes_df: pl.DataFrame, trips_df: pl.DataFrame) -> Dict[str, str]:
+    """route_id -> the key the app files that routes.txt row under.
+
+    The key is the public number (route_short_name, else route_id). A number
+    used by several rows with trips gets "@<route_id>" appended, so each row
+    stays a route of its own; the app displays only the part before the "@".
+    Every script must key routes through this, from the unfiltered feed, so
+    their outputs join up.
+    """
+    numbers = {}
+    for row in routes_df.to_dicts():
+        short = str(row.get('route_short_name') or '').strip()
+        numbers[row['route_id']] = short or row['route_id']
+
+    with_trips = set(trips_df['route_id'].to_list())
+    uses = Counter(no for route_id, no in numbers.items() if route_id in with_trips)
+
+    keys = {}
+    taken = set()
+    for route_id in sorted(numbers, key=str):
+        no = numbers[route_id]
+        if route_id not in with_trips or uses[no] < 2:
+            keys[route_id] = no
+            continue
+        # Characters that mean something in app URLs and internal keys.
+        suffix = re.sub(r'[@~^|/?#%\s]+', '-', str(route_id))
+        key = f'{no}{ROUTE_KEY_SEPARATOR}{suffix}'
+        extra = 2
+        while key in taken:
+            key = f'{no}{ROUTE_KEY_SEPARATOR}{suffix}-{extra}'
+            extra += 1
+        taken.add(key)
+        keys[route_id] = key
+    return keys
 
 
 def find_gtfs_files(city_dir: str) -> List[str]:
