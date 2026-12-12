@@ -19,16 +19,25 @@ const MIN_LIST_HEIGHT = 96;
 // `[overflow-y]` region, so measuring without resetting it first reads that
 // stale height back as the new content's natural size — permanently wrong,
 // since every rebuild inherits it.
+//
+// At `height: auto` the region is as tall as its content, which clamps its
+// scrollTop to 0 — restored afterwards, or every content change in an open
+// sheet (a "Show more" toggle, an ETA ticking over) would jump the list back
+// to the top.
 function computeBreaks(el) {
   const scrollEl = el.querySelector('[overflow-y]');
   const prevHeight = scrollEl?.style.height;
+  const prevScrollTop = scrollEl?.scrollTop;
   if (scrollEl) scrollEl.style.height = 'auto';
   const contentHeight = el.scrollHeight;
   // Everything above the scroll region: handle, header, filter row.
   const chromeHeight = scrollEl
     ? scrollEl.getBoundingClientRect().top - el.getBoundingClientRect().top
     : 0;
-  if (scrollEl) scrollEl.style.height = prevHeight || '';
+  if (scrollEl) {
+    scrollEl.style.height = prevHeight || '';
+    scrollEl.scrollTop = prevScrollTop;
+  }
 
   const vh = window.innerHeight;
   const maxTop = Math.round(vh * 0.9);
@@ -134,6 +143,12 @@ const expandOverflow = (pane, el) =>
 // Skipped when the breaks come back unchanged: live arrivals refresh on a timer
 // but rarely change the sheet's height, and re-applying identical breaks still
 // costs a 300ms reposition.
+//
+// setBreakpoints() re-sizes the scroll region to the top break, which clamps
+// its scrollTop whenever the content is short of filling that. Sizing to the
+// taller of the two breaks the move spans (enough to fill whatever the move
+// reveals) and putting the scroll position back keeps the list where the
+// reader left it.
 function reapplyBreaks(paneRef, el) {
   const pane = paneRef.current;
   if (!pane?.isPanePresented?.()) return;
@@ -143,13 +158,18 @@ function reapplyBreaks(paneRef, el) {
   pane._breaksKey = breaksKey;
 
   const restingBreak = pane.currentBreak() || 'middle';
+  const fromHeight = breakHeight(pane, restingBreak) || 0;
+  const scrollEl = el.querySelector('[overflow-y]');
+  const scrollTop = scrollEl?.scrollTop;
   pane.setBreakpoints(breaks).then(() => {
     if (paneRef.current !== pane) return; // superseded/destroyed meanwhile
-    expandOverflow(pane, el);
+    const targetBreak = breaks[restingBreak]?.enabled ? restingBreak : 'middle';
+    sizeOverflow(pane, el, Math.max(fromHeight, breaks[targetBreak].height));
+    if (scrollEl) scrollEl.scrollTop = scrollTop;
     // A pane already resting at a break doesn't follow its own new numbers —
     // its reveal is governed by transform, not height. onTransitionEnd sizes
     // the scroll region once the move lands.
-    pane.moveToBreak(breaks[restingBreak]?.enabled ? restingBreak : 'middle');
+    pane.moveToBreak(targetBreak);
   });
 }
 
