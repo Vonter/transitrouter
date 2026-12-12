@@ -30,6 +30,7 @@ import {
 
 import ArrivalTimeText from './ArrivalTimeText';
 import { routeNo } from '../utils/routeKey';
+import { stripRouteHyphens } from '../utils/search';
 
 const COLLAPSED_ROUTE_LIMIT = 10;
 
@@ -357,6 +358,88 @@ export default function BusServicesArrival({
     scheduleByDirection,
   ]);
 
+  // One entry per route and destination name served from this stop. Stops
+  // without destination data get a single nameless entry per route.
+  const directions = useMemo(() => {
+    if (!stopData?.destinationGroups) {
+      return services.map((service) => ({ service, destId: null, name: null }));
+    }
+    const result = new Map();
+    const addDirection = (service, destId, name, stopCount) => {
+      const key = directionKey(service, name);
+      if (!result.has(key)) {
+        result.set(key, { service, destId, name, stopCount });
+      }
+    };
+    services.forEach((service) => {
+      Object.entries(stopData.destinationGroups[service] || {}).forEach(
+        ([destId, { stopCount }]) =>
+          addDirection(service, destId, getName(destId) || destId, stopCount || 0),
+      );
+    });
+    // Live destinations that match none of this stop's paths.
+    liveTrips.forEach((trip) => {
+      if (!trip.destination && services.includes(trip.no)) {
+        addDirection(trip.no, trip.destinationName, trip.destinationName, 0);
+      }
+    });
+    return Array.from(result.values());
+  }, [services, stopData, liveTrips, stopsDataProp]);
+
+  // Routes whose number has a word or hyphen-separated part starting with the
+  // filter text ("V-" finds "O EXP V-240MD" but not "JHV-PSS"; "500D" finds
+  // "V-500-D"), grouped by destination. Listed after the stop-name matches. An
+  // exact filter is a chosen stop name, so it never matches routes.
+  const matchingRouteGroups = useMemo(() => {
+    const query = destFilter.trim().toLowerCase();
+    if (!query || destFilterExact) return [];
+    const ignoreHyphens = !query.includes('-');
+    const matchesQuery = (service) => {
+      const number = routeNo(service).toLowerCase();
+      return [...number].some((_, i) => {
+        if (i > 0 && !/[\s-]/.test(number[i - 1])) return false;
+        const rest = number.slice(i);
+        return (
+          rest.startsWith(query) ||
+          (ignoreHyphens && stripRouteHyphens(rest).startsWith(query))
+        );
+      });
+    };
+
+    const groups = new Map();
+    directions.forEach(({ service, destId, name }) => {
+      if (!matchesQuery(service)) return;
+      const groupKey = name == null ? '' : normalizeStopName(name);
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, { id: destId ?? '', name, services: [] });
+      }
+      groups.get(groupKey).services.push({
+        service,
+        destName: name ?? undefined,
+        eta: getServiceETA(service, name ?? undefined),
+      });
+    });
+
+    const soonestETA = ({ services: entries }) =>
+      Math.min(...entries.map(({ eta }) => eta?.ms ?? Infinity));
+    const totalTrips = ({ services: entries }) =>
+      entries.reduce((sum, e) => sum + getTripCount(e.service, e.destName), 0);
+    return Array.from(groups.values()).sort(
+      (a, b) =>
+        soonestETA(a) - soonestETA(b) || totalTrips(b) - totalTrips(a),
+    );
+  }, [
+    destFilter,
+    destFilterExact,
+    directions,
+    liveETAs,
+    scheduleByDirection,
+    scheduleOriginETAs,
+    scheduleAllETAs,
+    staticFallback,
+    tripCounts,
+  ]);
+
   const controllerRef = useRef(null);
   const fetchServices = useCallback(async () => {
     setIsLoading(true);
@@ -537,27 +620,6 @@ export default function BusServicesArrival({
       });
     }
 
-    // One entry per route and destination name.
-    const directions = new Map();
-    const addDirection = (service, destId, name, stopCount) => {
-      const key = directionKey(service, name);
-      if (!directions.has(key)) {
-        directions.set(key, { service, destId, name, stopCount });
-      }
-    };
-    services.forEach((service) => {
-      Object.entries(stopData.destinationGroups[service] || {}).forEach(
-        ([destId, { stopCount }]) =>
-          addDirection(service, destId, getName(destId) || destId, stopCount || 0),
-      );
-    });
-    // Live destinations that match none of this stop's paths.
-    liveTrips.forEach((trip) => {
-      if (!trip.destination && services.includes(trip.no)) {
-        addDirection(trip.no, trip.destinationName, trip.destinationName, 0);
-      }
-    });
-
     const buckets = {
       withinWindow: new Map(),
       beyondWindow: new Map(),
@@ -599,7 +661,7 @@ export default function BusServicesArrival({
     services,
     stopData,
     scheduleData,
-    liveTrips,
+    directions,
     scheduleByDirection,
     staticFallback,
     maxArrivalTime,
@@ -722,8 +784,9 @@ export default function BusServicesArrival({
   return (
     <>
       {destFilter.trim() ? (
-        // Filter active: group routes by the downstream stop name that matched
-        matchingStopGroups && matchingStopGroups.length > 0 ? (
+        // Filter active: routes grouped by the downstream stop name that
+        // matched, then routes whose number matched, grouped by destination
+        matchingStopGroups?.length > 0 || matchingRouteGroups.length > 0 ? (
           (() => {
             const renderDestGroup = (stopName, services, bucket) => (
               <div class="service-destination-group">
@@ -739,24 +802,47 @@ export default function BusServicesArrival({
               </div>
             );
             return (
-              <div class="service-arrival-group">
-                {matchingStopGroups.map(({ stopName, services: svc }) => {
-                  const withETA = svc.filter((s) => s.eta);
-                  return withETA.length > 0
-                    ? renderDestGroup(stopName, withETA, 'withETA')
-                    : null;
-                })}
-                {matchingStopGroups.map(({ stopName, services: svc }) => {
-                  const withoutETA = svc.filter((s) => !s.eta);
-                  return withoutETA.length > 0
-                    ? renderDestGroup(stopName, withoutETA, 'withoutETA')
-                    : null;
-                })}
-              </div>
+              <>
+                {matchingStopGroups?.length > 0 && (
+                  <div class="service-arrival-group">
+                    {matchingStopGroups.map(({ stopName, services: svc }) => {
+                      const withETA = svc.filter((s) => s.eta);
+                      return withETA.length > 0
+                        ? renderDestGroup(stopName, withETA, 'withETA')
+                        : null;
+                    })}
+                    {matchingStopGroups.map(({ stopName, services: svc }) => {
+                      const withoutETA = svc.filter((s) => !s.eta);
+                      return withoutETA.length > 0
+                        ? renderDestGroup(stopName, withoutETA, 'withoutETA')
+                        : null;
+                    })}
+                  </div>
+                )}
+                {matchingRouteGroups.length > 0 && (
+                  <div class="service-arrival-group">
+                    {matchingRouteGroups.map((group) => (
+                      <div key={group.id} class="service-destination-group">
+                        {group.name != null && (
+                          <p class="service-destination-info">
+                            <strong>{group.name}</strong>
+                          </p>
+                        )}
+                        {renderServiceTags(
+                          group.services,
+                          `filter-route:${group.id}`,
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
             );
           })()
         ) : (
-          <p class="dest-filter-empty">No routes to "{destFilter}"</p>
+          <p class="dest-filter-empty">
+            No stops or routes matching "{destFilter}"
+          </p>
         )
       ) : (
         // No filter: show existing terminal-destination grouping

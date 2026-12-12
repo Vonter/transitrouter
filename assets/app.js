@@ -7131,7 +7131,7 @@ const App = () => {
                     <input
                       type="search"
                       class="dest-filter"
-                      placeholder="Search for stop…"
+                      placeholder="Search for stop or route…"
                       value={stopPopoverDestFilter}
                       onInput={(e) => {
                         setStopPopoverDestFilter(e.target.value);
