@@ -9,6 +9,8 @@
   --tag-green-text: #1e5a0e;
   --text-primary: #000;
   --text-emphasis: #000;
+  /* Readable from JS (mobilePane.js), unlike a bare env(). */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 html,
@@ -469,8 +471,12 @@ a:active {
 #search-popover.shrink {
   transform: translateY(100%);
 }
-#search-popover.shrink:not(.expand) .popover-list {
-  opacity: 0.5;
+/* Recedes until pointed at again (the :hover rule for the large layout). Not
+   for touch, which has no hover to bring it back. */
+@media (hover: hover) {
+  #search-popover.shrink:not(.expand):not(.pane-managed) .popover-list {
+    opacity: 0.5;
+  }
 }
 #search-popover.expand {
   transform: translateY(80px);
@@ -1310,6 +1316,8 @@ a:active {
   text-decoration: none;
   align-items: center;
   color: var(--text-primary);
+  /* Names carry long unbroken runs, e.g. "Station(Majestic/KBS)". */
+  overflow-wrap: anywhere;
 }
 @media (max-width: 640px) {
   .popover-list li:not(.ads) a {
@@ -1902,10 +1910,15 @@ a.service-tag:hover {
   line-height: 1.2;
 }
 
+/* Floats just above the collapsed search bar (60px, see
+   computeSearchBreaks). Zero height: the pill hangs upwards from its top
+   edge. Not nested in #search-popover, whose pane would clip it. */
 #popover-float {
   width: 100%;
-  position: absolute;
-  top: -14px;
+  height: 0;
+  position: fixed;
+  bottom: calc(74px + var(--safe-bottom));
+  z-index: 2;
   transition: all 0.3s ease-in-out;
   opacity: 1;
   transform: translateY(0);
@@ -2023,8 +2036,9 @@ a.service-tag:hover {
   pointer-events: none;
 }
 
-.popover.expand #popover-float {
+#popover-float.search-expanded {
   opacity: 0;
+  pointer-events: none;
 }
 
 .popover-buttons {
@@ -2353,6 +2367,8 @@ a.service-tag:hover {
 
   #popover-float {
     padding: 0;
+    width: 320px;
+    right: max(16px, env(safe-area-inset-right));
   }
 
   .float-pill {
@@ -2424,12 +2440,15 @@ a.service-tag:hover {
   .popover.expand .popover-search button {
     display: none;
   }
-  .popover #popover-float {
+  #popover-float {
     top: 16px;
+    bottom: auto;
     left: 336px;
+    right: auto;
   }
-  .popover.expand #popover-float:not([hidden]) {
+  #popover-float.search-expanded:not([hidden]) {
     opacity: 1;
+    pointer-events: auto;
   }
   .float-pill {
     transform: none !important;
@@ -2472,6 +2491,25 @@ a.service-tag:hover {
 .maplibregl-ctrl-custom-geolocate {
   color: #333;
   transition: color 0.3s;
+}
+/* The search bar carries this button below the mobile breakpoint. */
+@media (max-width: 640px) {
+  .maplibregl-ctrl-custom-geolocate {
+    display: none !important;
+  }
+}
+/* Clear of #logo, which shares its corner until the sidebar layout. */
+@media (min-width: 641px) {
+  .maplibregl-ctrl-top-left {
+    top: calc(64px + env(safe-area-inset-top));
+    left: env(safe-area-inset-left);
+  }
+}
+@media (min-width: 1200px) and (min-height: 600px) and (orientation: landscape) {
+  .maplibregl-ctrl-top-left {
+    top: 0;
+    left: 0;
+  }
 }
 .maplibregl-ctrl-custom-geolocate.loading {
   color: var(--accent-blue);
@@ -2902,8 +2940,9 @@ input[type='checkbox']:checked:after {
   display: none;
 }
 
-/* Popovers migrated to cupertino-pane (JS adds this class only on the
-   touch+mobile path — see mobilePane.js). The pane's own wrapper/pane
+/* Popovers migrated to cupertino-pane. They carry this class whenever pane mode
+   applies (touch + mobile width — see mobilePane.js), open or not, so that a
+   closing sheet keeps its styling until it is gone. The pane's own wrapper/pane
    elements own position, height and transform from here on; our legacy
    fixed/top/transform rules above would otherwise fight them, since the
    pane nests this element inside a `will-change: transform` ancestor that
@@ -2927,6 +2966,11 @@ input[type='checkbox']:checked:after {
   right: auto !important;
 }
 
+/* Between showings a popover sits back in its own place in #app. */
+#app > .popover.pane-managed {
+  display: none;
+}
+
 /* #search-popover's own (otherwise unconditional) base rule pins it to a
    fixed height:100%/bottom:0 for its legacy translateY-driven show/hide —
    pane-managed needs it sized to its natural content instead, same as
@@ -2934,18 +2978,6 @@ input[type='checkbox']:checked:after {
 #search-popover.pane-managed {
   height: auto !important;
   bottom: auto !important;
-}
-
-/* Mobile floating twin of stop/service's .popover-footer (see
-   renderStopFooter's comment in app.js for why the nested one alone isn't
-   enough) — a real position:fixed bar outside the pane structure entirely,
-   since a fixed-position descendant of .pane would still be contained by
-   it (the library's own CSS gives .pane `will-change: transform`, which
-   the spec treats the same as an actual `transform` for establishing a
-   fixed-position containing block). Hidden by default/desktop; only
-   toggled on within the mobile breakpoint below. */
-.mobile-floating-footer {
-  display: none;
 }
 
 /* Strip cupertino-pane's own chrome from the `.pane` wrapper it puts around
@@ -2963,136 +2995,151 @@ input[type='checkbox']:checked:after {
   overflow: hidden;
 }
 
-@media (max-width: 1199px) {
-  .popover-handle {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    padding: 8px 0 0;
-    cursor: grab;
-    touch-action: none;
-    -webkit-user-select: none;
-    user-select: none;
-    flex-shrink: 0;
-  }
-  .popover-handle span {
-    width: 40px;
-    height: 5px;
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.18);
-  }
+.pane-managed .popover-handle {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 0 0;
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  flex-shrink: 0;
+}
+.popover-handle span {
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.18);
+}
 
-  /* Reclaim close-button padding on mobile */
-  #stop-popover header,
-  #between-popover header,
-  #service-popover header {
-    padding-right: 12px;
-  }
+/* Reclaim close-button padding on mobile */
+#stop-popover.pane-managed header,
+#between-popover.pane-managed header,
+#service-popover.pane-managed header {
+  padding-right: 12px;
+}
 
-  /* The header is a drag target too now (see dragHandleSelector's comment
-     in mobilePane.js) — without this, the browser's own default touch
-     handling (page scroll / pull-to-refresh) can win the race against
-     cupertino's touchstart listener when a drag starts a few pixels off
-     the small handle bar itself. */
-  #stop-popover header,
-  #between-popover header,
-  #location-popover header,
-  #service-popover header {
-    touch-action: none;
-  }
+/* The header is a drag target too now (see dragHandleSelector's comment
+   in mobilePane.js) — without this, the browser's own default touch
+   handling (page scroll / pull-to-refresh) can win the race against
+   cupertino's touchstart listener when a drag starts a few pixels off
+   the small handle bar itself. */
+.popover.pane-managed header {
+  touch-action: none;
+}
 
-  /* Hide close button on mobile — dismiss via drag handle instead */
-  #stop-popover .popover-close,
-  #between-popover .popover-close,
-  #service-popover .popover-close {
-    display: none;
-  }
+/* Dismissed via the drag handle instead */
+#stop-popover.pane-managed .popover-close,
+#between-popover.pane-managed .popover-close,
+#service-popover.pane-managed .popover-close {
+  display: none;
+}
 
-  /* The nested footer is superseded by .mobile-floating-footer below —
-     without hiding it, both would render (it'd also still be functionally
-     unreachable at rest, per renderStopFooter's comment). */
-  #stop-popover .popover-footer,
-  #service-popover .popover-footer {
-    display: none;
-  }
+/* The nested footer is superseded by .mobile-floating-footer below —
+   without hiding it, both would render (it'd also still be functionally
+   unreachable at rest, per renderStopFooter's comment). */
+#stop-popover.pane-managed .popover-footer,
+#service-popover.pane-managed .popover-footer {
+  display: none;
+}
 
-  /* Kept laid out rather than display-toggled so it slides out with its
-     sheet instead of blinking away. Matches the pane's own 300ms. */
+/* Mobile floating twin of stop/service's .popover-footer (see
+   renderStopFooter's comment in app.js for why the nested one alone isn't
+   enough) — a real position:fixed bar outside the pane structure entirely,
+   since a fixed-position descendant of .pane would still be contained by
+   it (the library's own CSS gives .pane `will-change: transform`, which
+   the spec treats the same as an actual `transform` for establishing a
+   fixed-position containing block). Only rendered in pane mode.
+
+   Kept laid out rather than display-toggled so it slides out with its
+   sheet instead of blinking away. Matches the pane's own 300ms. */
+.mobile-floating-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* visibility, not display: still measurable (--mobile-footer-height in
+     app.js) and animatable, but free to composite while away. Its switch
+     back to hidden is delayed by the slide. */
+  visibility: hidden;
+  transform: translateY(100%);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.3s ease-in-out,
+    opacity 0.2s ease-in-out,
+    visibility 0s linear 0.3s;
+  /* Match cupertino's own .pane sizing (max-width: 500px, centered) — this
+     bar lives outside the pane's DOM subtree so it doesn't get that for
+     free, but it needs to line up with the sheet it belongs to on wider
+     viewports within the mobile breakpoint (e.g. tablets), not span the
+     full window width underneath a narrower, centered pane. */
+  max-width: 500px;
+  margin-left: auto;
+  margin-right: auto;
+  /* Above cupertino's own .pane (z-index: 11 in its base CSS) so this
+     bar stays on top of the sheet regardless of which break it's at. */
+  z-index: 20;
+  background-color: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 -1px 5px rgba(0, 0, 0, 0.15);
+}
+.mobile-floating-footer.show {
+  visibility: visible;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    transform 0.3s ease-in-out,
+    opacity 0.2s ease-in-out,
+    visibility 0s;
+}
+@supports (backdrop-filter: blur(10px)) {
   .mobile-floating-footer {
-    display: block;
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    /* visibility, not display: still measurable (--mobile-footer-height in
-       app.js) and animatable, but free to composite while away. Its switch
-       back to hidden is delayed by the slide. */
-    visibility: hidden;
-    transform: translateY(100%);
-    opacity: 0;
-    pointer-events: none;
-    transition:
-      transform 0.3s ease-in-out,
-      opacity 0.2s ease-in-out,
-      visibility 0s linear 0.3s;
-    /* Match cupertino's own .pane sizing (max-width: 500px, centered) — this
-       bar lives outside the pane's DOM subtree so it doesn't get that for
-       free, but it needs to line up with the sheet it belongs to on wider
-       viewports within the mobile breakpoint (e.g. tablets), not span the
-       full window width underneath a narrower, centered pane. */
-    max-width: 500px;
-    margin-left: auto;
-    margin-right: auto;
-    /* Above cupertino's own .pane (z-index: 11 in its base CSS) so this
-       bar stays on top of the sheet regardless of which break it's at. */
-    z-index: 20;
-    background-color: rgba(255, 255, 255, 0.9);
-    box-shadow: 0 -1px 5px rgba(0, 0, 0, 0.15);
+    background-color: rgba(255, 255, 255, 0.7);
+    backdrop-filter: blur(10px) saturate(3);
   }
-  .mobile-floating-footer.show {
-    visibility: visible;
-    transform: none;
-    opacity: 1;
-    pointer-events: auto;
-    transition:
-      transform 0.3s ease-in-out,
-      opacity 0.2s ease-in-out,
-      visibility 0s;
-  }
-  @supports (backdrop-filter: blur(10px)) {
-    .mobile-floating-footer {
-      background-color: rgba(255, 255, 255, 0.7);
-      backdrop-filter: blur(10px) saturate(3);
-    }
-  }
+}
+.mobile-floating-footer .popover-footer {
+  padding: 12px;
+}
+@supports (top: max(1px)) {
   .mobile-floating-footer .popover-footer {
-    padding: 12px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
-  @supports (top: max(1px)) {
-    .mobile-floating-footer .popover-footer {
-      padding-left: max(12px, env(safe-area-inset-left));
-      padding-right: max(12px, env(safe-area-inset-right));
-      padding-bottom: max(12px, env(safe-area-inset-bottom));
-    }
-  }
+}
 
-  /* Reserve room so the list's last rows don't end up hidden behind the
-     floating footer bar. Stop's floating footer always renders whenever
-     stopPopoverData exists (unconditional in app.js), but service's is
-     gated behind isAlphaEnabled() && routeServices.length > 0 — reserving
-     this space unconditionally for service left a dead gap at the bottom of
-     the list whenever that footer doesn't actually render (e.g. alpha
-     features off), priming the UI for a bar that was never coming.
+/* Reserve room so the list's last rows don't end up hidden behind the
+   floating footer bar. Stop's floating footer always renders whenever
+   stopPopoverData exists (unconditional in app.js), but service's is
+   gated behind isAlphaEnabled() && routeServices.length > 0 — reserving
+   this space unconditionally for service left a dead gap at the bottom of
+   the list whenever that footer doesn't actually render (e.g. alpha
+   features off), priming the UI for a bar that was never coming.
 
-     --mobile-footer-height is the bar's measured height (app.js). A fixed
-     reserve was short by roughly env(safe-area-inset-bottom) on notched
-     devices, leaving the last row under the home indicator. */
-  #stop-popover .popover-scroll {
-    padding-bottom: var(--mobile-footer-height, 76px);
-  }
-  #service-popover.has-floating-footer .popover-scroll {
-    padding-bottom: var(--mobile-footer-height, 76px);
-  }
+   --mobile-footer-height is the bar's measured height (app.js). A fixed
+   reserve was short by roughly env(safe-area-inset-bottom) on notched
+   devices, leaving the last row under the home indicator. */
+#stop-popover.pane-managed .popover-scroll {
+  padding-bottom: var(--mobile-footer-height, 76px);
+}
+#service-popover.pane-managed.has-floating-footer .popover-scroll {
+  padding-bottom: var(--mobile-footer-height, 76px);
+}
+/* The keyboard overlays the page rather than resizing it: leave enough tail
+   to scroll the last results clear of it. */
+#stop-popover.pane-managed:focus-within .popover-scroll {
+  padding-bottom: max(
+    var(--mobile-footer-height, 76px),
+    calc(12px + var(--keyboard-height, 0px))
+  );
+}
+#search-popover.pane-managed .popover-list {
+  padding-bottom: calc(
+    60px + var(--safe-bottom) + var(--keyboard-height, 0px)
+  );
 }
 
 /* ── Theme toggle ─────────────────────────────────────────────────────────── */

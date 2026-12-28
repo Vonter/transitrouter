@@ -82,6 +82,8 @@ import {
   watchMobilePaneResize,
   computeSearchBreaks,
   movePaneToBreak,
+  holdPaneTall,
+  setPaneZIndex,
 } from './utils/mobilePane';
 import {
   batchClearSources,
@@ -102,6 +104,7 @@ import BetweenRoutes, { sortAndFilterResults } from './components/BetweenRoutes'
 import ScrollableContainer from './components/ScrollableContainer';
 import StopsList, { matchVehicle } from './components/StopsList.jsx';
 import LiveDataIndicator from './components/LiveDataIndicator.jsx';
+import LingerOnExit from './components/LingerOnExit.jsx';
 
 import stopImagePath from './images/stop.png';
 import stopEndImagePath from './images/stop-end.png';
@@ -218,8 +221,9 @@ const uniqueAndIntersectingStops = (arr) => {
 const BREAKPOINT = () => window.innerWidth > 640;
 // Stacking for the mobile sheets (the `zIndex` pane option in
 // mobilePane.js). The stop sheet rides above whatever it takes over from;
-// all stay below `.mobile-floating-footer`'s 20 (app.css).
-const PANE_Z = { search: 10, base: 11, stop: 12 };
+// all stay below `.mobile-floating-footer`'s 20 (app.css). Search normally
+// sits under the others, but opens over a route sheet to add a route to it.
+const PANE_Z = { search: 10, base: 11, stop: 12, searchOverlay: 13 };
 const supportsHover =
   window.matchMedia && matchMedia('(any-hover: hover)').matches;
 const supportsTouch =
@@ -1707,6 +1711,7 @@ const App = () => {
   // Resolves when the stop sheet is up; the route sheet waits on it before
   // taking itself away from underneath.
   const stopPanePresented = useRef(null);
+  const servicePaneSettled = useRef(null);
   // Whether a stop took the route sheet's place last render, so the effect
   // can tell "reopening right after that stop closed" from any other reopen.
   const stopTookOverFromService = useRef(false);
@@ -1804,12 +1809,16 @@ const App = () => {
     ).then((lists) => setActiveVehicles(lists.flat()));
   };
 
-  const handleSearchFocus = (e) => {
-    loadActiveVehicles();
+  const openSearch = () => {
     setExpandSearch(true);
     expandedSearchOnce.current = true;
-    // $map.classList.add('fade-out');
     movePaneToBreak(searchPane, 'top');
+  };
+
+  const handleSearchFocus = (e) => {
+    loadActiveVehicles();
+    openSearch();
+    // $map.classList.add('fade-out');
     pinScrollTop();
     if (IS_ALL_MODE && !searchField.current?.value) {
       // Immediately populate with sorted index (no debounce delay)
@@ -1901,7 +1910,8 @@ const App = () => {
     setExpandSearch(false);
     $map.classList.remove('fade-out');
     resetSearch();
-    movePaneToBreak(searchPane, 'middle');
+    // An overlay closes instead, see searchShown.
+    if (!searchOverlay) movePaneToBreak(searchPane, searchRestBreak);
   };
 
   const resetSearch = () => {
@@ -2040,6 +2050,7 @@ const App = () => {
       map.setFeatureState({ source: 'stops-highlight', id: encode(number) }, { selected: true });
     }
 
+    setExpandSearch(false);
     setShrinkSearch(true);
     prevStopNumber.current = number;
     prevStopCity.current = city || null;
@@ -2099,6 +2110,22 @@ const App = () => {
     setShowStopPopover(false);
     prevStopNumber.current = null;
     prevStopCity.current = null;
+  };
+
+  // Closing a panel has to take its page out of the URL with it: re-selecting
+  // the same stop or location otherwise sets an unchanged hash, which fires no
+  // navigation and opens nothing.
+  const dismissStopPopover = () => {
+    if (route.page === 'stop' && route.subpage !== 'routes') {
+      navigateTo('/', route);
+    } else {
+      hideStopPopover();
+    }
+  };
+
+  const dismissLocationPopover = () => {
+    hideLocationPopover();
+    if (getRoute().page === 'location') navigateTo('/', route);
   };
 
   // Alpha "locations" feature — map pin for the selected location, created
@@ -3105,7 +3132,8 @@ const App = () => {
             setExpandSearch(false);
             setShrinkSearch(true);
             setRouteServices(allSvcNums);
-            setShowServicePopover(true);
+            // Several routes at once are shown by the floating pill instead.
+            setShowServicePopover(allSvcNums.length === 1);
 
             // Compute intersecting stops for multi-service views
             if (allSvcNums.length > 1) {
@@ -4439,7 +4467,8 @@ const App = () => {
       }),
       'bottom-right',
     );
-    // GeolocateControl - map button on desktop only, search bar button on mobile
+    // GeolocateControl - app.css shows its map button above the mobile
+    // breakpoint and the search bar's own button below it
     const geolocateControl = new GeolocateControl({
       offset: () => {
         if (BREAKPOINT()) return [0, 0];
@@ -4448,7 +4477,6 @@ const App = () => {
           .find((p) => p?.classList.contains('expand'));
         return popover ? [0, -popover.offsetHeight / 2] : [0, 0];
       },
-      showMapControl: BREAKPOINT(),
       onClick: (location) => handleLocationUpdate(location, geolocateControl),
     });
     map.addControl(geolocateControl, 'top-left');
@@ -4572,6 +4600,8 @@ const App = () => {
     };
   }, []);
 
+  const paneMode = paneAppliesHere(supportsTouch, BREAKPOINT);
+
   // Whether each popover's pane is currently resting at its "bottom" peek
   // break (handle+header only — see computeBreaks in mobilePane.js). Drives
   // hiding the floating footer, which lives outside the pane's own clipped
@@ -4670,6 +4700,7 @@ const App = () => {
         onBreakChange: (b) => setServicePaneAtBottom(b === 'bottom'),
       },
     });
+    servicePaneSettled.current = presented;
     // Flash the row that was tapped, once the list is on screen to scroll.
     // Any other outcome drops the pending stop rather than letting it fire
     // on some later, unrelated route.
@@ -4731,7 +4762,7 @@ const App = () => {
     }
     setLocationPaneAtBottom(false);
     syncMobilePane(locationPane, locationPopover.current, showLocationPopover, {
-      onDismiss: () => hideLocationPopover(),
+      onDismiss: dismissLocationPopover,
       paneOptions: {
         zIndex: PANE_Z.base,
         onBreakChange: (b) => setLocationPaneAtBottom(b === 'bottom'),
@@ -4799,30 +4830,78 @@ const App = () => {
   // true long after every popover is actually gone.
   const anyPopoverOpen = showStopPopover || betweenShown || showServicePopover || showLocationPopover;
 
+  const showServicesFloatPill =
+    route.page === 'service' && servicesData && routeServices.length > 1;
+  // In all-mode, the float pill stop data comes from cityDataMap, not stopsData
+  const pillCaret = IS_ALL_MODE && route.page === 'stop' && route.subpage === 'routes'
+    ? (route.value || '').indexOf('^')
+    : -1;
+  const pillStopCity = pillCaret !== -1 ? route.value.slice(0, pillCaret) : null;
+  const pillStopNum = pillCaret !== -1 ? route.value.slice(pillCaret + 1) : null;
+  const pillStopData = pillStopCity
+    ? cityDataMap.get(pillStopCity)?.stopsData?.[pillStopNum] ?? null
+    : null;
+
+  const showPassingRoutesFloatPill =
+    route.page === 'stop' &&
+    route.subpage === 'routes' &&
+    (IS_ALL_MODE ? !!pillStopData : (stopsData && findStopKey(route.value)));
+
+  // Search on top of an open route sheet, reached from its "add route" button.
+  const searchOverlay = expandSearch && anyPopoverOpen;
+  const searchShown = !anyPopoverOpen || searchOverlay;
+  // The multi-route / passing-routes pill floats just above the search bar, so
+  // search stays down at its peek for as long as the pill is up.
+  const floatPillShown = !!(showServicesFloatPill || showPassingRoutesFloatPill);
+  const searchRestBreak = floatPillShown ? 'bottom' : 'middle';
+
   // search-popover: unlike the other four, it isn't a distinct "session"
   // with its own content identity — it's the app's default/home surface,
   // present whenever nothing else is and torn down the instant something
   // else takes over. No content-key dependency needed here for the same
   // reason. It also has no .popover-handle and no drag-to-dismiss — its
-  // break is driven entirely by handleSearchFocus/handleSearchClose, the
-  // keyboard-height effect, and the map-tap handler below, all via
-  // movePaneToBreak().
+  // break is driven entirely by openSearch/handleSearchClose, the
+  // keyboard-height effect, the map-tap handler below and the rest-break
+  // effect after this one, all via movePaneToBreak().
   useEffect(() => {
     if (!paneAppliesHere(supportsTouch, BREAKPOINT)) {
       syncMobilePane(searchPane, searchPopover.current, false, { release: true });
       return;
     }
-    syncMobilePane(searchPane, searchPopover.current, !anyPopoverOpen, {
+    syncMobilePane(searchPane, searchPopover.current, searchShown, {
       paneOptions: {
-        zIndex: PANE_Z.search,
+        zIndex: searchOverlay ? PANE_Z.searchOverlay : PANE_Z.search,
         dragHandleSelector: null,
         computeBreaksFn: computeSearchBreaks,
-        bottomClose: false,
-        fastSwipeClose: false,
+        initialBreak: expandSearch ? 'top' : searchRestBreak,
       },
     });
-    if (!anyPopoverOpen) return watchMobilePaneResize(searchPane, searchPopover.current);
-  }, [anyPopoverOpen, viewportTick]);
+    if (searchShown) return watchMobilePaneResize(searchPane, searchPopover.current);
+  }, [searchShown, viewportTick]);
+
+  // Picking a route in the overlay lands on the multi-route page with the same
+  // search pane still up; it drops back to its usual place, but only once the
+  // route sheet has slid out from under it.
+  useEffect(() => {
+    if (searchOverlay || !searchShown) return;
+    if (!expandSearch) movePaneToBreak(searchPane, searchRestBreak);
+    let superseded = false;
+    servicePaneSettled.current?.then(() => {
+      if (!superseded) setPaneZIndex(searchPane, PANE_Z.search);
+    });
+    return () => {
+      superseded = true;
+    };
+  }, [searchOverlay, searchShown, searchRestBreak]);
+
+  const keyboardClosed = useRef(null);
+  keyboardClosed.current = () => {
+    // Search settles back to its resting position rather than staying expanded
+    // for a keyboard that's no longer there. Only while it is still the
+    // expanded surface: a map tap closes the keyboard too, having already
+    // collapsed the sheet, and an overlay has to go on covering its sheet.
+    if (expandSearch && !searchOverlay) movePaneToBreak(searchPane, searchRestBreak);
+  };
 
   useEffect(() => {
     const vv = window.visualViewport;
@@ -4839,13 +4918,9 @@ const App = () => {
         '--keyboard-height',
         `${kh}px`,
       );
-      // The on-screen keyboard just went away (mobile "back" while it's up
-      // does this before it ever touches history/hash) — search should
-      // settle back to its default half-screen resting position rather
-      // than staying expanded to fit a keyboard that's no longer there.
-      if (wasOpen && kh === 0) {
-        movePaneToBreak(searchPane, 'middle');
-      }
+      // Also how mobile "back" dismisses the keyboard, before it ever touches
+      // history/hash.
+      if (wasOpen && kh === 0) keyboardClosed.current();
     };
     vv.addEventListener('resize', update);
     return () => {
@@ -6122,7 +6197,7 @@ const App = () => {
   // type:'location' as a stop, so that path is untouched).
   const startDirectionsFromLocation = (locInfo) => {
     setDirectionsOrigin({ type: 'location', lat: locInfo.lat, lon: locInfo.lon, name: locInfo.name });
-    hideLocationPopover();
+    dismissLocationPopover();
     setShrinkSearch(false);
   };
 
@@ -6227,6 +6302,11 @@ const App = () => {
         // Blur first so the on-screen keyboard doesn't stay open over a
         // sheet that's no longer expanded to make room for it.
         searchField.current?.blur();
+        if (searchOverlay && paneMode) {
+          handleSearchClose();
+          return;
+        }
+        if (paneMode) setExpandSearch(false);
         movePaneToBreak(searchPane, 'bottom');
 
         // A bare map tap while any popover (stop/service/between/location)
@@ -6236,14 +6316,16 @@ const App = () => {
         // (no pane involved) there's no peek state to collapse to, so a tap
         // there still dismisses immediately, same as before.
         if (anyPopoverOpen) {
-          if (paneAppliesHere(supportsTouch, BREAKPOINT)) {
-            const activePaneRef = showLocationPopover
-              ? locationPane
-              : betweenShown
-                ? betweenPane
-                : showServicePopover
-                  ? servicePane
-                  : stopPane;
+          if (paneMode) {
+            // Stop first: it opens on top of the others, which stay flagged
+            // as shown underneath it.
+            const activePaneRef = showStopPopover
+              ? stopPane
+              : showLocationPopover
+                ? locationPane
+                : betweenShown
+                  ? betweenPane
+                  : servicePane;
             const activePane = activePaneRef.current;
             const atBottom =
               activePane?.isPanePresented?.() && activePane.currentBreak() === 'bottom';
@@ -6253,16 +6335,11 @@ const App = () => {
             }
           }
           if (showLocationPopover) {
-            hideLocationPopover();
+            dismissLocationPopover();
           } else if (showServicePopover || showBetweenPopover) {
             navigateTo('/', route);
           } else {
-            const { page, subpage } = route;
-            if (page === 'stop' && subpage !== 'routes') {
-              navigateTo('/', route);
-            } else {
-              hideStopPopover();
-            }
+            dismissStopPopover();
           }
           return;
         }
@@ -6321,7 +6398,7 @@ const App = () => {
           if (expandSearch) {
             handleSearchClose();
           } else if (showStopPopover) {
-            hideStopPopover();
+            dismissStopPopover();
           } else if (showBetweenPopover) {
             navigateTo('/', route);
           } else if (showServicePopover) {
@@ -6438,23 +6515,6 @@ const App = () => {
       duration: 800,
     });
   }, [followedVehicleId, followableVehicles, mapLoaded]);
-
-  const showServicesFloatPill =
-    route.page === 'service' && servicesData && routeServices.length > 1;
-  // In all-mode, the float pill stop data comes from cityDataMap, not stopsData
-  const pillCaret = IS_ALL_MODE && route.page === 'stop' && route.subpage === 'routes'
-    ? (route.value || '').indexOf('^')
-    : -1;
-  const pillStopCity = pillCaret !== -1 ? route.value.slice(0, pillCaret) : null;
-  const pillStopNum = pillCaret !== -1 ? route.value.slice(pillCaret + 1) : null;
-  const pillStopData = pillStopCity
-    ? cityDataMap.get(pillStopCity)?.stopsData?.[pillStopNum] ?? null
-    : null;
-
-  const showPassingRoutesFloatPill =
-    route.page === 'stop' &&
-    route.subpage === 'routes' &&
-    (IS_ALL_MODE ? !!pillStopData : (stopsData && findStopKey(route.value)));
 
   // `#/all/between/<query>/<result-num>` (1-based) or `${cityPrefix}/between/<query>/<result-num>` —
   // selects a single itinerary/result to show as a vertical detail card instead of the list.
@@ -6587,193 +6647,9 @@ const App = () => {
         class={`popover ${expandSearch ? 'expand' : ''} ${
           shrinkSearch ? 'shrink' : ''
         } ${routeLoading ? 'loading' : ''} ${
-          !anyPopoverOpen && paneAppliesHere(supportsTouch, BREAKPOINT) ? 'pane-managed' : ''
+          paneMode ? 'pane-managed' : ''
         }`}
       >
-        <div
-          id="popover-float"
-          hidden={!(showServicesFloatPill || showPassingRoutesFloatPill)}
-        >
-          <div class="float-pill" ref={floatPill}>
-            <a href={`#${route.cityPrefix}/`} class="popover-close">
-              &times;
-            </a>
-            {showServicesFloatPill && (
-              <>
-                <div class="service-flex">
-                  <h1>
-                    {t('multiRoute.showingServices', {
-                      count: routeServices.length,
-                    })}
-                  </h1>
-                </div>
-                <div class="services-list">
-                  <div>
-                    {(() => {
-                      // In all-mode, route.value contains city-qualified IDs like 'blr^12F~chennai^104P'
-                      // Build a map from service number → qualified segment for URL construction
-                      const qualifiedParts = IS_ALL_MODE
-                        ? (route.value || '').split('~').filter((p) => p.includes('^'))
-                        : [];
-                      const svcToQualified = Object.fromEntries(
-                        qualifiedParts.map((p) => [p.slice(p.indexOf('^') + 1), p]),
-                      );
-                      return routeServices.sort(sortServices).map((service) => {
-                        const svcHref = IS_ALL_MODE && svcToQualified[service]
-                          ? `#/all/services/${svcToQualified[service]}`
-                          : `#${route.cityPrefix}/services/${encodeURIComponent(service)}`;
-                        return (
-                          <>
-                            <a
-                              href={svcHref}
-                              onClick={(e) => clickRoute(e, service)}
-                              onMouseEnter={(e) => highlightRoute(e, service)}
-                              onMouseLeave={unhighlightRoute}
-                              class="service-tag"
-                              data-service={service}
-                            >
-                              {routeNo(service)}
-                              <span
-                                class="close"
-                                title="Remove this service"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  if (IS_ALL_MODE) {
-                                    const remaining = qualifiedParts.filter(
-                                      (p) => p.slice(p.indexOf('^') + 1) !== service,
-                                    );
-                                    location.hash = remaining.length
-                                      ? `/all/services/${remaining.join('~')}`
-                                      : '/all/';
-                                  } else {
-                                    const newRouteServices = routeServices.filter((s) => s !== service);
-                                    location.hash = `${route.cityPrefix}/services/${newRouteServices.map((s) => encodeURIComponent(s)).join('~')}`;
-                                  }
-                                  unhighlightRoute();
-                                }}
-                              >
-                                &times;
-                              </span>
-                            </a>
-                          </>
-                        );
-                      });
-                    })()}
-                    <button
-                      type="button"
-                      class="plus"
-                      onClick={() => {
-                        setExpandSearch(true);
-                        expandedSearchOnce.current = true;
-                      }}
-                      title={t('multiRoute.addRoute')}
-                    />
-                  </div>
-                  {!!intersectStops.length && (
-                    <>
-                      <h2>
-                        {t('multiRoute.intersectingStops', {
-                          count: intersectStops.length,
-                        })}
-                      </h2>
-                      <ul class="simple-stops-list">
-                        {intersectingStopsView.map(({ id, stop, stopCity, servicesLabel }) => (
-                          <li key={stop.number}>
-                            <a
-                              href={IS_ALL_MODE && stopCity
-                                ? `#/all/stops/${stopCity}^${stop.number}`
-                                : `#${route.cityPrefix}/stops/${stop.number}`}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                zoomToStop(id);
-                              }}
-                            >
-                              {showsStopID(stopCity) && (
-                                <>
-                                  <b class="stop-tag">{stop.number}</b>{' '}
-                                </>
-                              )}
-                              <span class="stop-name">{stop.name}</span>{' '}
-                              {servicesLabel && (
-                                <span class="services-meta-list">{servicesLabel}</span>
-                              )}
-                            </a>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  )}
-                </div>
-              </>
-            )}
-            {showPassingRoutesFloatPill && (() => {
-              const activeStop = IS_ALL_MODE ? pillStopData : stopsData[findStopKey(route.value)];
-              const activeStopKey = IS_ALL_MODE ? pillStopNum : route.value;
-              const pillCity = IS_ALL_MODE ? pillStopCity : null;
-              const cityConfig = getConfigForCity(IS_ALL_MODE ? pillStopCity : route.city);
-              const disableStopID = cityConfig?.disableStopID || false;
-              const makeMultiRouteHref = (services) => {
-                const sorted = [...services].sort(sortServices);
-                return IS_ALL_MODE && pillCity
-                  ? `#/all/services/${sorted.map((s) => `${pillCity}^${encodeURIComponent(s)}`).join('~')}`
-                  : `#${route.cityPrefix}/services/${sorted.map((s) => encodeURIComponent(s)).join('~')}`;
-              };
-              const makeServiceHref = (service) =>
-                IS_ALL_MODE && pillCity
-                  ? `#/all/services/${pillCity}^${encodeURIComponent(service)}`
-                  : `#${route.cityPrefix}/services/${encodeURIComponent(service)}`;
-              return (
-                <>
-                  <div class="service-flex">
-                    {disableStopID ? (
-                      <div>
-                        <h1>
-                          <span class="stop-name-with-suffix">
-                            <span class="stop-name">{activeStop.name}</span>
-                            {activeStop.suffix && (
-                              <span class="stop-suffix">{activeStop.suffix}</span>
-                            )}
-                          </span>
-                        </h1>
-                      </div>
-                    ) : (
-                      <>
-                        <span class="stop-tag">{activeStopKey}</span>
-                        <div>
-                          <h1>{activeStop.name}</h1>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                  <div class="services-list" onClick={unhighlightRoute}>
-                    <h2>
-                      {t('passingRoutes.passingRoutes', {
-                        count: activeStop.services.length,
-                      })}{' '}
-                      ·{' '}
-                      <a href={makeMultiRouteHref(activeStop.services)}>
-                        {t('glossary.multiRouteMode')} ⊕
-                      </a>
-                    </h2>
-                    {[...activeStop.services].sort(sortServices).map((service) => (
-                      <a
-                        href={makeServiceHref(service)}
-                        onClick={IS_ALL_MODE ? undefined : (e) => clickRoute(e, service)}
-                        onMouseEnter={IS_ALL_MODE ? undefined : (e) => highlightRoute(e, service)}
-                        onMouseLeave={IS_ALL_MODE ? undefined : unhighlightRoute}
-                        class="service-tag"
-                        data-service={service}
-                      >
-                        {routeNo(service)}
-                      </a>
-                    ))}
-                  </div>
-                </>
-              );
-            })()}
-          </div>
-        </div>
         <div class="popover-inner">
           <div class="popover-search">
             <div class="search-input-wrapper">
@@ -6839,7 +6715,7 @@ const App = () => {
               </div>
             </div>
           )}
-          {(!anyPopoverOpen || expandSearch || !paneAppliesHere(supportsTouch, BREAKPOINT)) && (
+          <LingerOnExit>{(searchShown || !paneMode) && (
             <ul
               class={`popover-list ${
                 IS_ALL_MODE
@@ -7067,14 +6943,196 @@ const App = () => {
               <li class="nada">No results.</li>
             )}
             </ul>
+          )}</LingerOnExit>
+        </div>
+      </div>
+      <div
+        id="popover-float"
+        class={expandSearch ? 'search-expanded' : ''}
+        hidden={!floatPillShown}
+      >
+        <div class="float-pill" ref={floatPill}>
+          <a href={`#${route.cityPrefix}/`} class="popover-close">
+            &times;
+          </a>
+          {showServicesFloatPill && (
+            <>
+              <div class="service-flex">
+                <h1>
+                  {t('multiRoute.showingServices', {
+                    count: routeServices.length,
+                  })}
+                </h1>
+              </div>
+              <div class="services-list">
+                <div>
+                  {(() => {
+                    // In all-mode, route.value contains city-qualified IDs like 'blr^12F~chennai^104P'
+                    // Build a map from service number → qualified segment for URL construction
+                    const qualifiedParts = IS_ALL_MODE
+                      ? (route.value || '').split('~').filter((p) => p.includes('^'))
+                      : [];
+                    const svcToQualified = Object.fromEntries(
+                      qualifiedParts.map((p) => [p.slice(p.indexOf('^') + 1), p]),
+                    );
+                    return routeServices.sort(sortServices).map((service) => {
+                      const svcHref = IS_ALL_MODE && svcToQualified[service]
+                        ? `#/all/services/${svcToQualified[service]}`
+                        : `#${route.cityPrefix}/services/${encodeURIComponent(service)}`;
+                      return (
+                        <>
+                          <a
+                            href={svcHref}
+                            onClick={(e) => clickRoute(e, service)}
+                            onMouseEnter={(e) => highlightRoute(e, service)}
+                            onMouseLeave={unhighlightRoute}
+                            class="service-tag"
+                            data-service={service}
+                          >
+                            {routeNo(service)}
+                            <span
+                              class="close"
+                              title="Remove this service"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (IS_ALL_MODE) {
+                                  const remaining = qualifiedParts.filter(
+                                    (p) => p.slice(p.indexOf('^') + 1) !== service,
+                                  );
+                                  location.hash = remaining.length
+                                    ? `/all/services/${remaining.join('~')}`
+                                    : '/all/';
+                                } else {
+                                  const newRouteServices = routeServices.filter((s) => s !== service);
+                                  location.hash = `${route.cityPrefix}/services/${newRouteServices.map((s) => encodeURIComponent(s)).join('~')}`;
+                                }
+                                unhighlightRoute();
+                              }}
+                            >
+                              &times;
+                            </span>
+                          </a>
+                        </>
+                      );
+                    });
+                  })()}
+                  <button
+                    type="button"
+                    class="plus"
+                    onClick={openSearch}
+                    title={t('multiRoute.addRoute')}
+                  />
+                </div>
+                {!!intersectStops.length && (
+                  <>
+                    <h2>
+                      {t('multiRoute.intersectingStops', {
+                        count: intersectStops.length,
+                      })}
+                    </h2>
+                    <ul class="simple-stops-list">
+                      {intersectingStopsView.map(({ id, stop, stopCity, servicesLabel }) => (
+                        <li key={stop.number}>
+                          <a
+                            href={IS_ALL_MODE && stopCity
+                              ? `#/all/stops/${stopCity}^${stop.number}`
+                              : `#${route.cityPrefix}/stops/${stop.number}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              zoomToStop(id);
+                            }}
+                          >
+                            {showsStopID(stopCity) && (
+                              <>
+                                <b class="stop-tag">{stop.number}</b>{' '}
+                              </>
+                            )}
+                            <span class="stop-name">{stop.name}</span>{' '}
+                            {servicesLabel && (
+                              <span class="services-meta-list">{servicesLabel}</span>
+                            )}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            </>
           )}
+          {showPassingRoutesFloatPill && (() => {
+            const activeStop = IS_ALL_MODE ? pillStopData : stopsData[findStopKey(route.value)];
+            const activeStopKey = IS_ALL_MODE ? pillStopNum : route.value;
+            const pillCity = IS_ALL_MODE ? pillStopCity : null;
+            const cityConfig = getConfigForCity(IS_ALL_MODE ? pillStopCity : route.city);
+            const disableStopID = cityConfig?.disableStopID || false;
+            const makeMultiRouteHref = (services) => {
+              const sorted = [...services].sort(sortServices);
+              return IS_ALL_MODE && pillCity
+                ? `#/all/services/${sorted.map((s) => `${pillCity}^${encodeURIComponent(s)}`).join('~')}`
+                : `#${route.cityPrefix}/services/${sorted.map((s) => encodeURIComponent(s)).join('~')}`;
+            };
+            const makeServiceHref = (service) =>
+              IS_ALL_MODE && pillCity
+                ? `#/all/services/${pillCity}^${encodeURIComponent(service)}`
+                : `#${route.cityPrefix}/services/${encodeURIComponent(service)}`;
+            return (
+              <>
+                <div class="service-flex">
+                  {disableStopID ? (
+                    <div>
+                      <h1>
+                        <span class="stop-name-with-suffix">
+                          <span class="stop-name">{activeStop.name}</span>
+                          {activeStop.suffix && (
+                            <span class="stop-suffix">{activeStop.suffix}</span>
+                          )}
+                        </span>
+                      </h1>
+                    </div>
+                  ) : (
+                    <>
+                      <span class="stop-tag">{activeStopKey}</span>
+                      <div>
+                        <h1>{activeStop.name}</h1>
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div class="services-list" onClick={unhighlightRoute}>
+                  <h2>
+                    {t('passingRoutes.passingRoutes', {
+                      count: activeStop.services.length,
+                    })}{' '}
+                    ·{' '}
+                    <a href={makeMultiRouteHref(activeStop.services)}>
+                      {t('glossary.multiRouteMode')} ⊕
+                    </a>
+                  </h2>
+                  {[...activeStop.services].sort(sortServices).map((service) => (
+                    <a
+                      href={makeServiceHref(service)}
+                      onClick={IS_ALL_MODE ? undefined : (e) => clickRoute(e, service)}
+                      onMouseEnter={IS_ALL_MODE ? undefined : (e) => highlightRoute(e, service)}
+                      onMouseLeave={IS_ALL_MODE ? undefined : unhighlightRoute}
+                      class="service-tag"
+                      data-service={service}
+                    >
+                      {routeNo(service)}
+                    </a>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
       <div
         id="stop-popover"
         ref={stopPopover}
         class={`popover ${showStopPopover ? 'expand' : ''} ${
-          showStopPopover && paneAppliesHere(supportsTouch, BREAKPOINT) ? 'pane-managed' : ''
+          paneMode ? 'pane-managed' : ''
         }`}
       >
         <div class="popover-handle">
@@ -7114,7 +7172,7 @@ const App = () => {
                     onClick={(e) => {
                       e.stopPropagation();
                       setDirectionsOrigin(stopPopoverData);
-                      hideStopPopover();
+                      dismissStopPopover();
                       setShrinkSearch(false);
                     }}
                   >
@@ -7146,6 +7204,12 @@ const App = () => {
                       class="dest-filter"
                       placeholder="Search for stop or route…"
                       value={stopPopoverDestFilter}
+                      onFocus={() =>
+                        holdPaneTall(stopPane, stopPopover.current, true)
+                      }
+                      onBlur={() =>
+                        holdPaneTall(stopPane, stopPopover.current, false)
+                      }
                       onInput={(e) => {
                         setStopPopoverDestFilter(e.target.value);
                         setStopPopoverDestFilterExact(false);
@@ -7206,7 +7270,7 @@ const App = () => {
       {/* Mobile-only always-on-screen twin of the footer above — see
           renderStopFooter's comment for why the nested one can end up
           permanently below the fold once pane-managed. */}
-      {stopPopoverData && (
+      {paneMode && stopPopoverData && (
         <div
           class={`mobile-floating-footer ${
             showStopPopover && !stopPaneAtBottom ? 'show' : ''
@@ -7220,7 +7284,7 @@ const App = () => {
           ref={locationPopover}
           id="location-popover"
           class={`popover ${showLocationPopover ? 'expand' : ''} ${
-            showLocationPopover && paneAppliesHere(supportsTouch, BREAKPOINT) ? 'pane-managed' : ''
+            paneMode ? 'pane-managed' : ''
           }`}
         >
           <div class="popover-handle">
@@ -7268,7 +7332,7 @@ const App = () => {
                         if (IS_ALL_MODE && stop.city) {
                           location.hash = `#/all/stops/${stop.city}^${stop.number}`;
                         } else {
-                          _showStopPopover(stop.number);
+                          navigateTo(`/stops/${stop.number}`, route);
                         }
                       }}
                     >
@@ -7306,9 +7370,7 @@ const App = () => {
         ref={servicePopover}
         id="service-popover"
         class={`popover ${showServicePopover ? 'expand' : ''} ${
-          showServicePopover && !showStopPopover && paneAppliesHere(supportsTouch, BREAKPOINT)
-            ? 'pane-managed'
-            : ''
+          paneMode ? 'pane-managed' : ''
         } ${
           isAlphaEnabled() && routeServices.length > 0 ? 'has-floating-footer' : ''
         }`}
@@ -7324,11 +7386,11 @@ const App = () => {
         >
           &times;
         </a>
-        {showServicePopover && vehiclePanel && !routeServices.length && (
+        <LingerOnExit>{showServicePopover && vehiclePanel && !routeServices.length && (
           <VehiclePanel panel={vehiclePanel} withHeader />
         )}
         {(showServicePopover ||
-          (showStopPopover && paneAppliesHere(supportsTouch, BREAKPOINT))) &&
+          (showStopPopover && paneMode)) &&
           routeServices.length > 0 &&
           (IS_ALL_MODE
             ? cityDataMap.get(route.value?.split('^')[0])?.servicesData?.[routeServices[0]]
@@ -7434,10 +7496,7 @@ const App = () => {
                     <button
                       type="button"
                       class="plus"
-                      onClick={() => {
-                        setExpandSearch(true);
-                        expandedSearchOnce.current = true;
-                      }}
+                      onClick={openSearch}
                       title={t('multiRoute.addRoute')}
                     />
                   </h2>
@@ -7480,13 +7539,15 @@ const App = () => {
                 {renderServiceFooter()}
               </>
             );
-          })()}
+          })()}</LingerOnExit>
       </div>
       {/* Mobile-only always-on-screen twin — see renderStopFooter's comment. */}
-      {isAlphaEnabled() && routeServices.length > 0 && (
+      {paneMode && isAlphaEnabled() && routeServices.length > 0 && (
         <div
           class={`mobile-floating-footer ${
-            showServicePopover && !showStopPopover && !servicePaneAtBottom ? 'show' : ''
+            showServicePopover && !showStopPopover && !searchOverlay && !servicePaneAtBottom
+              ? 'show'
+              : ''
           }`}
         >
           {renderServiceFooter()}
@@ -7496,7 +7557,7 @@ const App = () => {
         id="between-popover"
         ref={betweenPopover}
         class={`popover ${(IS_ALL_MODE ? allModeBetween : showBetweenPopover) ? 'expand' : ''} ${
-          betweenShown && paneAppliesHere(supportsTouch, BREAKPOINT) ? 'pane-managed' : ''
+          paneMode ? 'pane-managed' : ''
         }`}
       >
         <div class="popover-handle">

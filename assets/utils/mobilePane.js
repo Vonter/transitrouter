@@ -11,6 +11,12 @@ export const paneAppliesHere = (supportsTouch, breakpoint) =>
 // sheet with no list in it at all.
 const MIN_LIST_HEIGHT = 96;
 
+// app.css resolves env(safe-area-inset-bottom) into this property.
+const safeAreaBottom = () =>
+  parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom'),
+  ) || 0;
+
 // Content-aware breaks: half the screen (or shorter, if the content is), and
 // a "top" break to drag up to only if the content needs more than that,
 // capped just short of fullscreen.
@@ -24,12 +30,15 @@ const MIN_LIST_HEIGHT = 96;
 // scrollTop to 0 — restored afterwards, or every content change in an open
 // sheet (a "Show more" toggle, an ETA ticking over) would jump the list back
 // to the top.
-function computeBreaks(el) {
+//
+// `tall` opens the sheet to its full height whatever the content — see
+// holdPaneTall.
+function computeBreaks(el, { tall = false } = {}) {
   const scrollEl = el.querySelector('[overflow-y]');
   const prevHeight = scrollEl?.style.height;
   const prevScrollTop = scrollEl?.scrollTop;
   if (scrollEl) scrollEl.style.height = 'auto';
-  const contentHeight = el.scrollHeight;
+  const naturalHeight = el.scrollHeight;
   // Everything above the scroll region: handle, header, filter row.
   const chromeHeight = scrollEl
     ? scrollEl.getBoundingClientRect().top - el.getBoundingClientRect().top
@@ -41,6 +50,7 @@ function computeBreaks(el) {
 
   const vh = window.innerHeight;
   const maxTop = Math.round(vh * 0.9);
+  const contentHeight = tall ? maxTop : naturalHeight;
   const middleHeight = Math.min(
     contentHeight,
     maxTop,
@@ -52,12 +62,12 @@ function computeBreaks(el) {
   // 0-height dismiss threshold — the footer and scrollable body hide
   // themselves from there (see onBreakChange in app.js and the .pane's own
   // overflow:hidden, which clips the rest of the content out of view once
-  // the sheet is this short). Actual dismissal still happens via
-  // bottomClose/fastSwipeClose — dragging *past* this break, or a fast
-  // swipe — not by merely resting here.
+  // the sheet is this short). Dismissal is dragging *past* this break, or a
+  // flick — see installDismissGestures — not merely resting here.
   const handle = el.querySelector('.popover-handle');
   const header = el.querySelector('header');
-  const peekHeight = (handle?.offsetHeight || 0) + (header?.offsetHeight || 0);
+  const peekHeight =
+    (handle?.offsetHeight || 0) + (header?.offsetHeight || 0) + safeAreaBottom();
 
   return {
     top: { enabled: topHeight > middleHeight + 4, height: topHeight },
@@ -72,7 +82,7 @@ function computeBreaks(el) {
 // break explicitly (focus → top, keyboard dismiss → middle, map tap →
 // bottom — see app.js), so there's nothing to measure against in the first
 // place. "bottom" here is a resting/collapsed state, not a dismiss
-// threshold (see bottomClose:false in its pane options below) — search is
+// threshold (search has no drag gestures at all) — it is
 // meant to always stay at least partly visible (the input bar itself)
 // whenever no other popover has taken it over, so its "bottom" is a small
 // peek, not fully off-screen the way stop/service/between/location's is.
@@ -80,7 +90,7 @@ export function computeSearchBreaks(el) {
   const vh = window.innerHeight;
   // .popover-search's own min-height (see app.css) — showing at least this
   // much keeps the input bar itself on screen and tappable at "bottom".
-  const peekHeight = 60;
+  const peekHeight = 60 + safeAreaBottom();
   return {
     top: { enabled: true, height: Math.max(0, Math.floor(vh * 0.8)) },
     middle: { enabled: true, height: Math.round(vh * 0.45) },
@@ -103,6 +113,10 @@ function trailingHeight(scrollEl) {
 // Break *heights* live in settings.breaks; breakpoints.breaks holds the
 // derived translateY values instead.
 const breakHeight = (pane, name) => pane?.settings?.breaks?.[name]?.height;
+// currentBreak() is null while a move is in flight (the library updates it
+// only once the transition lands); prevBreakpoint is already the destination.
+const restingBreak = (pane) =>
+  pane.currentBreak() || pane.breakpoints.prevBreakpoint || 'middle';
 const tallestBreak = (pane) =>
   Object.values(pane?.settings?.breaks || {}).reduce(
     (max, b) => (b?.enabled ? Math.max(max, b.height || 0) : max),
@@ -127,7 +141,7 @@ function sizeOverflow(pane, el, height) {
   // The library call still sizes `.pane` itself — correctly, to the top
   // break, since the sheet's background has to cover the whole drag range.
   pane.setOverflowHeight?.(trailing);
-  const visible = height ?? breakHeight(pane, pane.currentBreak?.());
+  const visible = height ?? breakHeight(pane, restingBreak(pane));
   if (visible == null) return;
   const { style, offsetTop } = pane.overflowEl;
   style.height = `${Math.max(0, visible - offsetTop - trailing)}px`;
@@ -152,18 +166,22 @@ const expandOverflow = (pane, el) =>
 function reapplyBreaks(paneRef, el) {
   const pane = paneRef.current;
   if (!pane?.isPanePresented?.()) return;
-  const breaks = (pane._computeBreaksFn || computeBreaks)(el);
+  const breaks = pane._computeBreaksFn(el, { tall: pane._tall });
   const breaksKey = JSON.stringify(breaks);
   if (breaksKey === pane._breaksKey) return;
   pane._breaksKey = breaksKey;
+  // The library rebuilds from this copy on every window resize. It is only
+  // written at present() time, so left alone any resize restores the heights
+  // the sheet had before its content loaded.
+  pane.breakpoints.lockedBreakpoints = breaksKey;
 
-  const restingBreak = pane.currentBreak() || 'middle';
-  const fromHeight = breakHeight(pane, restingBreak) || 0;
+  const fromBreak = restingBreak(pane);
+  const fromHeight = breakHeight(pane, fromBreak) || 0;
   const scrollEl = el.querySelector('[overflow-y]');
   const scrollTop = scrollEl?.scrollTop;
   pane.setBreakpoints(breaks).then(() => {
     if (paneRef.current !== pane) return; // superseded/destroyed meanwhile
-    const targetBreak = breaks[restingBreak]?.enabled ? restingBreak : 'middle';
+    const targetBreak = breaks[fromBreak]?.enabled ? fromBreak : 'middle';
     sizeOverflow(pane, el, Math.max(fromHeight, breaks[targetBreak].height));
     if (scrollEl) scrollEl.scrollTop = scrollTop;
     // A pane already resting at a break doesn't follow its own new numbers —
@@ -194,11 +212,9 @@ function disableLibraryKeyboardHandling(pane) {
 // an opacity transition, overflowX, and a forced height on `[overflow-y]`. The
 // next present() overwrites them, so they only matter on the way out to desktop
 // — where they'd override the floating-card CSS and leave it invisible and
-// unanimated. `.pane-managed` goes too; it pins position:static.
+// unanimated.
 function releaseToCSS(el) {
   if (!el) return;
-  el.classList.remove('pane-managed');
-  el.style.display = '';
   el.style.visibility = '';
   el.style.transition = '';
   el.style.overflowX = '';
@@ -208,6 +224,45 @@ function releaseToCSS(el) {
     scrollEl.style.overflowX = '';
     scrollEl.style.overscrollBehavior = '';
   }
+}
+
+// Release speed (px/ms, positive = downwards) over the last moments of a drag.
+// A finger that stopped before lifting reads as 0.
+const FLICK_WINDOW_MS = 100;
+const FLICK_VELOCITY = 0.5;
+const DISMISS_OVERDRAG = 16;
+function releaseVelocity(steps) {
+  const now = Date.now();
+  const recent = steps.filter(({ time }) => now - time <= FLICK_WINDOW_MS);
+  if (recent.length < 2) return 0;
+  const first = recent[0];
+  const last = recent[recent.length - 1];
+  return (last.posY - first.posY) / Math.max(1, now - first.time);
+}
+
+// Down-drags dismiss when flicked, or when pulled past the "bottom" peek.
+//
+// The library's own flick test compares only the last two touchmove steps, in
+// pixels, so it depends on the screen's touch sampling rate; and its close
+// flags are all-or-nothing — `bottomClose` would destroy the sheet for merely
+// resting at the peek, `fastSwipeClose` closes a fully open sheet outright
+// instead of stepping it down to "middle". touchEnd calls fastSwipeNext()
+// before it reads either flag, which makes this the place to decide them per
+// gesture.
+function installDismissGestures(pane) {
+  const { events, breakpoints, settings } = pane;
+  events.swipeNextSensivity = 0; // direction only; speed is judged here
+  events.fastSwipeNext = () => {
+    const velocity = releaseVelocity(events.steps);
+    const y = pane.getPanelTransformY();
+    const { top, middle, bottom } = breakpoints.breaks;
+    const from = breakpoints.currentBreakpoint;
+    const flickedDown = velocity >= FLICK_VELOCITY;
+    settings.fastSwipeClose = from !== top || y > middle;
+    settings.bottomClose =
+      y > bottom + DISMISS_OVERDRAG || (flickedDown && from === bottom);
+    return Math.abs(velocity) >= FLICK_VELOCITY;
+  };
 }
 
 // `paneOptions` (passed through from syncMobilePane's caller) lets a
@@ -234,39 +289,12 @@ function buildPane(el, onDismiss, paneOptions = {}) {
     // tappable normally.
     //
     // Pass `dragHandleSelector: null` (or `[]`) to disable drag entirely —
-    // search has neither a .popover-handle nor a header worth dragging by,
-    // and opts out of bottomClose/fastSwipeClose too (see app.js).
+    // search has neither a .popover-handle nor a header worth dragging by.
     dragHandleSelector = el.id
       ? [`#${el.id} .popover-handle`, `#${el.id} header`]
       : ['.popover-handle', 'header'],
     computeBreaksFn = computeBreaks,
     initialBreak = 'middle',
-    // cupertino treats bottomClose as "any drag whose *closest* resting
-    // point is bottom destroys the pane immediately" — not "dragging past
-    // bottom dismisses". With a real bottom break now in play (see
-    // computeBreaks above), true meant bottom could never actually be
-    // rested at: landing near it destroyed the pane, landing further away
-    // snapped back to middle instead.
-    //
-    // fastSwipeClose is still the right mechanism for "a genuine fast
-    // swipe dismisses" — the problem was never that it exists, only that
-    // the *trigger* for it (fastSwipeNext(), in the library's Events
-    // class) isn't a real velocity check: it just compares the last two
-    // recorded touchmove steps and fires whenever that last step moved
-    // >= fastSwipeSensivity further than the one before it, regardless of
-    // how much time elapsed between them. At the library's own default
-    // (3px), an ordinary, unhurried drag's last recorded frame clears that
-    // trivially — so it wasn't distinguishing "flicked it" from "gently
-    // let go while still moving" at all, and was firing on nearly every
-    // drag release. Raising the threshold to something only a genuinely
-    // fast flick's last frame would clear (as opposed to a drag that's
-    // decelerating into a deliberate rest) is the only lever the library
-    // exposes for this — there's no true velocity/time-based option.
-    // May need retuning against a real device; this is a starting point,
-    // not a measured constant.
-    bottomClose = false,
-    fastSwipeClose = true,
-    fastSwipeSensivity = 20,
     // Fires with the pane's new resting break name whenever a drag or
     // moveToBreak() settles — lets the caller react to "resting at bottom"
     // (e.g. hide a floating footer that lives outside the pane's own
@@ -283,10 +311,6 @@ function buildPane(el, onDismiss, paneOptions = {}) {
     ? (Array.isArray(dragHandleSelector) ? dragHandleSelector : [dragHandleSelector])
     : [];
 
-  // el.parentElement right now is React's real, owned parent for this
-  // element — capture it before cupertino moves el anywhere, so destroy()
-  // can be corrected back to it (see the note on parentElement below).
-  const reactOwnedParent = el.parentElement;
   const breaks = computeBreaksFn(el);
 
   const pane = new CupertinoPane(el, {
@@ -300,7 +324,7 @@ function buildPane(el, onDismiss, paneOptions = {}) {
     // by this app's component tree, so it can't be touched by a render.
     // destroy() restores el into *this* same parentElement afterward
     // though, which would leave it under body instead of back in React's
-    // tree — syncMobilePane corrects that using reactOwnedParent below.
+    // tree — returnHome() below corrects that.
     parentElement: document.body,
     backdrop: false,
     showDraggable: false,
@@ -311,9 +335,6 @@ function buildPane(el, onDismiss, paneOptions = {}) {
     cssClass: 'popover-pane-wrapper',
     dragBy: dragBySelectors,
     buttonDestroy: false,
-    bottomClose,
-    fastSwipeClose,
-    fastSwipeSensivity,
     // cupertino-pane's default only allows the content to scroll once
     // fully expanded to the "top" break — since we start at "middle" and
     // may not even have a "top" break for short content, the list needs to
@@ -330,8 +351,28 @@ function buildPane(el, onDismiss, paneOptions = {}) {
         if (zIndex != null && pane.wrapperEl) pane.wrapperEl.style.zIndex = zIndex;
       },
       // A drag can end at any break, so size for the tallest throughout or
-      // dragging up reveals a blank strip. onTransitionEnd shrinks it back.
-      onDragStart: () => expandOverflow(pane, el),
+      // dragging up reveals a blank strip. Not on onDragStart: that fires for
+      // a plain tap too, which ends without the transition that shrinks the
+      // region back and would strand the list's last rows off screen.
+      onDrag: () => {
+        if (pane._dragging) return;
+        pane._dragging = true;
+        expandOverflow(pane, el);
+      },
+      // Some drags also end without a transition, so onTransitionEnd alone
+      // isn't enough.
+      onDragEnd: () => {
+        if (!pane._dragging) return;
+        pane._dragging = false;
+        setTimeout(() => {
+          if (pane.rendered && !pane._dragging) sizeOverflow(pane, el);
+        }, TRANSITION_TIMEOUT_MS);
+      },
+      // The library's resize handling lands here having just re-sized the
+      // scroll region to the top break.
+      buildBreakpointsCompleted: () => {
+        if (pane.rendered) sizeOverflow(pane, el);
+      },
       // cupertino's own moveToBreak() only updates the bookkeeping
       // currentBreak() reads *after* this same transitionend-driven
       // promise resolves — so reading it synchronously from here (fired
@@ -351,8 +392,8 @@ function buildPane(el, onDismiss, paneOptions = {}) {
     },
   });
   disableLibraryKeyboardHandling(pane);
+  installDismissGestures(pane);
   pane._onDismiss = onDismiss;
-  pane._reactOwnedParent = reactOwnedParent;
   // Stashed so a later resize (see watchMobilePaneResize) can recompute
   // breaks with the same function this pane was actually built with —
   // search uses computeSearchBreaks, everything else computeBreaks.
@@ -361,36 +402,43 @@ function buildPane(el, onDismiss, paneOptions = {}) {
   return pane;
 }
 
-// Reverses the parentElement substitution above: destroy() (called with
-// animate:false, so this runs synchronously — see destroyResets() in the
-// library, reached with no prior await in that branch) puts el back under
-// document.body, not React's real parent. Left there, React's next render
-// of that parent won't find the child it expects and the tree desyncs.
-function restoreToReactParent(pane, el) {
-  if (pane?._reactOwnedParent && el.parentElement !== pane._reactOwnedParent) {
-    pane._reactOwnedParent.appendChild(el);
-  }
+// The library's transitions last 300ms and resolve off `transitionend`, which
+// never arrives if the element is detached or the page is hidden mid-way.
+const TRANSITION_TIMEOUT_MS = 350;
+const settled = (transition) =>
+  Promise.race([
+    transition,
+    new Promise((resolve) => setTimeout(resolve, TRANSITION_TIMEOUT_MS * 2)),
+  ]);
+
+// Each popover's own, React-owned parent, recorded the first time it is seen —
+// at any later point it may be inside a pane, or under document.body where the
+// library's teardown leaves it.
+const homes = new WeakMap();
+function registerHome(el) {
+  if (homes.has(el)) return;
+  homes.set(el, el.parentElement);
+  // The library waits for `transitionend` on the pane without checking whose
+  // it is, so any fade inside the sheet would cut its slide short.
+  el.addEventListener('transitionend', (e) => e.stopPropagation());
+}
+function returnHome(el) {
+  if (el.parentElement === document.body) homes.get(el)?.appendChild(el);
 }
 
-// destroy()'s promise resolves off a `transitionend` DOM event, which can
-// resolve slightly out of step with the actual wrapper removal in
-// destroyResets() (or, rarely, be delayed/dropped altogether — a known
-// class of CSS transitionend flakiness). Waiting for that promise still
-// isn't a hard guarantee no wrapper containing `el` remains in the DOM —
-// and cupertino-pane's present() silently no-ops with just a console
-// warning if it finds one, rather than erroring, so a still-there wrapper
-// otherwise produces a "pane" that was never actually shown, with nothing
-// pointing that out except a console message nobody's watching in
-// production. Force the issue directly: before building a new pane,
-// physically detach `el` from any wrapper still holding it.
-function forceDetachStaleWrapper(el, fallbackParent) {
-  document.querySelectorAll('.cupertino-pane-wrapper').forEach((wrapper) => {
-    if (wrapper.contains(el)) {
-      (fallbackParent || document.body).appendChild(el);
-      wrapper.remove();
-    }
-  });
+// Takes a pane off screen. Safe to call again on one already on its way out:
+// without `animate` that finishes it on the spot, listeners included, so the
+// element is free for a new pane.
+async function retirePane(pane, el, animate) {
+  if (animate && pane.rendered) {
+    pane._exit = pane._exit || settled(pane.destroy({ animate: true }));
+    await pane._exit;
+  }
+  if (pane.rendered) pane.destroyResets();
+  returnHome(el);
 }
+
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
 // --- syncMobilePane -----------------------------------------------------
 //
@@ -441,30 +489,43 @@ export function syncMobilePane(
   // teardown/rebuild chain below, however far it's gotten.
   const gen = (paneRef._gen || 0) + 1;
   paneRef._gen = gen;
+  const superseded = () => paneRef._gen !== gen;
 
-  const prevPane = paneRef.current;
+  // An earlier call may still be holding or sliding out its pane; whichever
+  // call comes last is responsible for it.
+  const outgoing = paneRef.current || paneRef._outgoing || null;
   paneRef.current = null;
-  // Clear any measure-window hiding a superseded call left behind (see below).
-  if (el) el.style.visibility = '';
+  paneRef._outgoing = outgoing;
+  paneRef._pendingBreak = null;
+  // Our own teardown is never a user dismiss, whether we're closing or just
+  // rebuilding for new content — only a library-triggered destroy (a real
+  // swipe) should reach the callback.
+  if (outgoing) outgoing._onDismiss = null;
+  if (el) registerHome(el);
 
-  const settle = () => new Promise((resolve) => {
-    if (paneRef._gen !== gen) return resolve(); // superseded while we were tearing down
-    if (!shouldShow || !el) {
+  const run = async () => {
+    if (waitFor) {
+      await waitFor;
+      if (superseded()) return;
+    }
+    if (outgoing) {
+      // Animate only a real close: a rebuild wants the element free now, and a
+      // release is handing it to desktop CSS — neither should slide out first.
+      await retirePane(outgoing, el, animate && !shouldShow && !release);
+      if (superseded()) return;
+      paneRef._outgoing = null;
+    }
+    if (!el) return;
+    if (!shouldShow) {
+      // Back to app.css, which keeps an idle pane-managed popover hidden.
+      el.style.display = '';
       if (release) releaseToCSS(el);
-      return resolve();
+      return;
     }
 
-    el.classList.add('pane-managed');
-    // destroy() leaves this element's inline `display: none` behind —
-    // normally only undone by a *subsequent* present(), which happens
-    // after we've already measured it below. Left alone, every rebuild
-    // past the first measures a display:none element (always 0
-    // scrollHeight) and ends up with degenerate breaks.
-    el.style.display = '';
-    // Displayed but not visible: `.pane-managed` already dropped the element to
-    // position:static, so until the CupertinoPane constructor re-hides it, it
-    // paints as a plain block in normal flow — a two-frame flash on every
-    // rebuild. visibility:hidden still measures, unlike display:none.
+    // Laid out but not painted, so it can be measured without flashing in
+    // normal flow. The CupertinoPane constructor hides it again.
+    el.style.display = 'block';
     el.style.visibility = 'hidden';
     // A stop/service/location switch commits its new content-driving state
     // in the same render that flips (or keeps) shouldShow true, but the
@@ -473,59 +534,28 @@ export function syncMobilePane(
     // measuring synchronously here can catch the DOM mid-update, sometimes
     // seeing near-empty content and building a near-zero-height pane.
     // Waiting a couple of frames lets layout settle first.
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (paneRef._gen !== gen || !el.isConnected) {
-          el.style.visibility = '';
-          return resolve();
-        }
-        forceDetachStaleWrapper(el, prevPane?._reactOwnedParent);
-        // buildPane measures, then the constructor sets display:none — the
-        // library owns visibility from here, so drop our inline override.
-        const pane = buildPane(el, onDismiss, paneOptions);
-        el.style.visibility = '';
-        paneRef.current = pane;
-        pane.present({ animate }).then(() => {
-          if (paneRef.current === pane) sizeOverflow(pane, el);
-          resolve();
-        });
-      });
-    });
-  });
+    await nextFrame();
+    await nextFrame();
+    if (superseded() || !el.isConnected) return;
 
-  // Our own teardown is never a user dismiss, whether we're closing or just
-  // rebuilding for new content — only a library-triggered destroy (a real
-  // swipe past bottomClose) should reach the callback. Cleared synchronously,
-  // before any waiting below.
-  if (prevPane) prevPane._onDismiss = null;
-
-  const run = () => {
-    if (paneRef._gen !== gen) return Promise.resolve(); // superseded while held
-    if (prevPane?.isPanePresented?.()) {
-      // Wait for the old pane's destroy to actually finish (its own
-      // present()-side warning: "specified selector or DOM element already
-      // in use") before building a new one against the same element —
-      // an *animated* destroy (a real close) takes ~300ms, but React can
-      // fire the next "reopen with new content" effect within a couple of
-      // frames of it starting. Racing a rebuild against that in-flight
-      // teardown used to attach a second pane to an element whose old
-      // wrapper hadn't been removed yet; present() would silently warn and
-      // bail, leaving paneRef.current pointing at a pane that was never
-      // actually shown.
-      //
-      // Animate only a real close: a rebuild wants the element free now, and a
-      // release is handing it to desktop CSS — neither should slide out first.
-      return prevPane
-        .destroy({ animate: animate && !shouldShow && !release })
-        .then(() => {
-          restoreToReactParent(prevPane, el);
-          return settle();
-        });
-    }
-    return settle();
+    const pane = buildPane(el, onDismiss, paneOptions);
+    el.style.visibility = '';
+    paneRef.current = pane;
+    await settled(pane.present({ animate }));
+    if (superseded()) return;
+    sizeOverflow(pane, el);
+    pane._ready = true;
+    if (paneRef._pendingBreak) movePaneToBreak(paneRef, paneRef._pendingBreak);
   };
 
-  return waitFor ? Promise.resolve(waitFor).then(run) : run();
+  // A superseded call settles along with the one that replaced it, so a sheet
+  // waiting on it (`waitFor`) is never left on screen for good.
+  const waiters = (paneRef._waiters = paneRef._waiters || []);
+  const done = new Promise((resolve) => waiters.push(resolve));
+  run().then(() => {
+    if (!superseded()) waiters.splice(0).forEach((resolve) => resolve());
+  });
+  return done;
 }
 
 // Content can still change *within* a single open — most notably
@@ -585,16 +615,35 @@ export function watchMobilePaneResize(paneRef, el) {
 
 // Small guarded wrapper for the programmatic break transitions search
 // drives externally (focus → top, keyboard dismiss → middle, map tap →
-// bottom) — a plain `paneRef.current?.moveToBreak(...)` would still throw
-// cupertino's own "present pane before call moveToBreak()" warning if the
-// pane hasn't been built yet (e.g. an event fires before the first
-// present() resolves), and skip silently if it's already resting there.
+// bottom). A move asked for while the pane is still being built or sliding in
+// is applied once it lands; one asked for with no pane coming is dropped by
+// the next syncMobilePane.
 export function movePaneToBreak(paneRef, breakName) {
   const pane = paneRef.current;
-  if (!pane?.isPanePresented?.()) return;
-  if (pane.currentBreak() === breakName) return;
+  if (!pane?._ready) {
+    paneRef._pendingBreak = breakName;
+    return;
+  }
+  if (!pane.rendered || pane.currentBreak() === breakName) return;
   // As on drag start: pre-grow so a move to a taller break reveals content,
   // not a blank strip. onTransitionEnd settles it to the destination.
   expandOverflow(pane, pane.el);
   pane.moveToBreak(breakName);
+}
+
+// Keeps the sheet at its full height, whatever its content, while an input
+// inside it has the keyboard up: the keyboard covers the lower half of the
+// screen, and a content-sized sheet shrinks down behind it as results narrow.
+export function holdPaneTall(paneRef, el, tall) {
+  const pane = paneRef.current;
+  if (!pane?.rendered || !!pane._tall === tall) return;
+  pane._tall = tall;
+  reapplyBreaks(paneRef, el);
+  if (tall) movePaneToBreak(paneRef, 'top');
+}
+
+// Restacks a pane that is already on screen.
+export function setPaneZIndex(paneRef, zIndex) {
+  const wrapper = paneRef.current?.wrapperEl;
+  if (wrapper) wrapper.style.zIndex = zIndex;
 }
