@@ -114,6 +114,8 @@ import railStationPath from './images/rail-station.svg';
 import monorailStationPath from './images/monorail-station.svg';
 import { routeNo, routeKeysByNo } from './utils/routeKey';
 import { getRouteViews, linesForPaths } from './utils/routeVariants';
+import stopLabel from './utils/stopLabel';
+import { isLegacyStopLink, upgradeLegacyStopLink } from './utils/legacyStopLink';
 
 let city = getCurrentCity();
 if (city === 'all' && !isAlphaEnabled()) {
@@ -649,7 +651,7 @@ const pinScrollTop = () => {
 
 const $tooltip = document.getElementById('tooltip');
 function showStopTooltip(data) {
-  $tooltip.innerHTML = `<span class="stop-tag">${data.number}</span> ${data.name}`;
+  $tooltip.innerHTML = `<span class="stop-tag">${data.number}</span> ${stopLabel(data)}`;
   $tooltip.classList.add('show');
   const { x, y: top } = data;
   const left = Math.max(
@@ -1996,7 +1998,7 @@ const App = () => {
         };
       }
       setHead({
-        title: ['stop.title', { stopNumber: number, stopName: stopData.name }],
+        title: ['stop.title', { stopNumber: number, stopName: stopLabel(stopData) }],
         url: `/all/stops/${city}^${number}`,
       });
     } else {
@@ -3561,7 +3563,7 @@ const App = () => {
         const { routes, name, coordinates } = stopsData[stop];
         if (route.subpage === 'routes') {
           setHead({
-            title: ['stop.titleRoutes', { stopNumber: stop, stopName: name }],
+            title: ['stop.titleRoutes', { stopNumber: stop, stopName: stopLabel(stopsData[stop]) }],
             url: `/stops/${stop}/routes`,
           });
 
@@ -3728,7 +3730,7 @@ const App = () => {
           });
         } else {
           setHead({
-            title: ['stop.title', { stopNumber: stop, stopName: name }],
+            title: ['stop.title', { stopNumber: stop, stopName: stopLabel(stopsData[stop]) }],
             url: `/stops/${stop}`,
           });
           map.setLayoutProperty('stops', 'visibility', 'visible');
@@ -4180,10 +4182,18 @@ const App = () => {
     // (prevStopNumber.current etc.) that a second, redundant pass would
     // then read back already-cleared, which is its own source of
     // stale/incorrect renders independent of the missing-event bug above.
+    if (isLegacyStopLink()) {
+      await upgradeLegacyStopLink();
+      setRoute(getRoute());
+    }
     let lastHandledHash = location.hash;
-    const handleRouteChange = () => {
+    const handleRouteChange = async () => {
       if (location.hash === lastHandledHash) return;
       lastHandledHash = location.hash;
+      if (isLegacyStopLink()) {
+        if (!(await upgradeLegacyStopLink())) return;
+        lastHandledHash = location.hash;
+      }
       setRoute(getRoute());
       renderRoute();
     };
@@ -7259,7 +7269,11 @@ const App = () => {
                         }
                       }}
                     >
-                      <b class="stop-tag">{stop.number}</b> {stop.name}
+                      <b class="stop-tag">{stop.number}</b>{' '}
+                      <span class="stop-name-with-suffix">
+                        <span class="stop-name">{stop.name}</span>
+                        {stop.suffix && <span class="stop-suffix">{stop.suffix}</span>}
+                      </span>
                     </h3>
                     <div class="location-service-list">
                       {(stop.services || []).map((svc) => (

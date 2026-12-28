@@ -72,6 +72,7 @@ export const CITY_CONFIGS = {
     },
     maxArrivalTime: 2 * 60 * 60 * 1000, // 2 hours in milliseconds
     disableStopID: true,
+    legacyStopIDs: true, // Old links resolve through legacy-stops.min.json
   },
   karnataka: {
     city: {

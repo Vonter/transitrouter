@@ -627,6 +627,12 @@ footer {
   top: -0.5em;
 }
 
+.destinations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .destination {
   border-radius: 3px;
   padding: 2px 5px;

@@ -48,6 +48,8 @@ import busDoubleImagePath from './images/bus-double.svg';
 import busBendyImagePath from './images/bus-bendy.svg';
 import busTinyImagePath from './images/bus-tiny-map.png';
 import { routeNo } from './utils/routeKey';
+import stopLabel from './utils/stopLabel';
+import { upgradeLegacyStopLink } from './utils/legacyStopLink';
 
 // Constants
 const city = getCurrentCity();
@@ -108,6 +110,12 @@ const clearMapSource = (map, sourceId) => {
   const source = map?.getSource(sourceId);
   if (source) source.setData({ type: 'FeatureCollection', features: [] });
 };
+
+const isStopNamed = (names) => [
+  'in',
+  ['get', 'name'],
+  ['literal', Array.from(names)],
+];
 
 // Bus matching
 const isSameBus = (b1, b2) =>
@@ -921,9 +929,6 @@ const detectBrowser = () => {
   return 'chrome';
 };
 
-const stopLabel = (stop) =>
-  stop?.suffix ? `${stop.name} ${stop.suffix}` : stop?.name || '';
-
 // Main component
 function ArrivalTimes() {
   const { t, i18n } = useTranslation();
@@ -1091,7 +1096,8 @@ function ArrivalTimes() {
       setServicesData(services);
       setStopsData(stops);
 
-      window.onhashchange = () => {
+      window.onhashchange = async () => {
+        if (!(await upgradeLegacyStopLink())) return;
         let code = location.hash.replace(/^#/, '');
         const cityMatch = code.match(/^\/[A-Za-z]+\/(.+)$/);
         if (cityMatch) code = cityMatch[1];
@@ -1477,6 +1483,21 @@ function ArrivalTimes() {
           'stop-highlight-icon',
         );
 
+        const routeStopLabelLayout = {
+          'text-field': ['get', 'name'],
+          'text-size': 12,
+          'text-font': ['Noto Sans Regular'],
+          'text-anchor': 'left',
+          'text-offset': [0.8, 0],
+          'text-optional': true,
+          'text-max-width': 10,
+        };
+        const routeStopLabelPaint = {
+          'text-color': C.text,
+          'text-halo-color': C.textHalo,
+          'text-halo-width': 1.5,
+        };
+
         // Route stop labels (shown at high zoom levels)
         map.addLayer(
           {
@@ -1484,20 +1505,48 @@ function ArrivalTimes() {
             type: 'symbol',
             source: 'route-stops',
             minzoom: 15,
-            layout: {
-              'text-field': ['get', 'name'],
-              'text-size': 12,
-              'text-font': ['Noto Sans Regular'],
-              'text-anchor': 'left',
-              'text-offset': [0.8, 0],
-              'text-optional': true,
-              'text-max-width': 10,
-            },
+            layout: routeStopLabelLayout,
+            paint: routeStopLabelPaint,
+          },
+          'stop-highlight-icon',
+        );
+
+        // Stops matching the search, drawn over the regular route stops and
+        // labelled at every zoom level
+        map.addLayer(
+          {
+            id: 'route-stops-matched',
+            type: 'circle',
+            source: 'route-stops',
+            filter: isStopNamed([]),
             paint: {
-              'text-color': C.text,
-              'text-halo-color': C.textHalo,
-              'text-halo-width': 1.5,
+              'circle-radius': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                12,
+                5,
+                16,
+                7,
+                20,
+                10,
+              ],
+              'circle-color': C.stopRed,
+              'circle-stroke-width': 1.5,
+              'circle-stroke-color': C.stopCircleBg,
             },
+          },
+          'stop-highlight-icon',
+        );
+
+        map.addLayer(
+          {
+            id: 'route-stops-matched-labels',
+            type: 'symbol',
+            source: 'route-stops',
+            filter: isStopNamed([]),
+            layout: routeStopLabelLayout,
+            paint: routeStopLabelPaint,
           },
           'stop-highlight-icon',
         );
@@ -1786,7 +1835,7 @@ function ArrivalTimes() {
             key,
             no: bus.no,
             destination: bus.destination || bus.destinationName,
-            destinationName: bus.destinationName,
+            destinationNames: [bus.destinationName],
             frequency: 0,
             buses: [],
           };
@@ -1828,14 +1877,7 @@ function ArrivalTimes() {
       groupedServices: sorted,
       maxDuration_ms: Math.max(maxDuration, minDuration),
     };
-  }, [
-    services,
-    originSchedule,
-    pinnedSet,
-    servicesData,
-    stopsData,
-    busStop,
-  ]);
+  }, [services, originSchedule, pinnedSet, servicesData, stopsData, busStop]);
 
   // Build a Fuse index over all downstream stop names for this stop, across
   // every path of each listed route.
@@ -1871,18 +1913,33 @@ function ArrivalTimes() {
     return new Fuse(Array.from(names), { threshold: 0.35 });
   }, [downstreamByRoute, stopsData]);
 
+  const matchedStopNames = useMemo(() => {
+    const term = destFilter.trim();
+    if (!term || !destFuse) return null;
+    return new Set(
+      destFilterExact ? [term] : destFuse.search(destFilter).map((r) => r.item),
+    );
+  }, [destFilter, destFilterExact, destFuse]);
+
+  // Emphasize stops matching the filter among those on the pinned routes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map?.getLayer('route-stops-matched')) return;
+    const isMatched = isStopNamed(matchedStopNames ?? []);
+    map.setFilter('route-stops-labels', ['!', isMatched]);
+    map.setFilter('route-stops-matched', isMatched);
+    map.setFilter('route-stops-matched-labels', isMatched);
+  }, [matchedStopNames, mapLoaded]);
+
   // When filter is active: one row per route under each matched stop name,
   // holding only the buses that will call there.
   // Returns { matchingStopGroups: [...] } when filter active, or { flatGroups: [...] } otherwise.
   const filteredGroupedServices = useMemo(() => {
-    if (!destFilter.trim() || !busStop || !stopsData || !destFuse) {
+    if (!matchedStopNames || !busStop || !stopsData) {
       return { matchingStopGroups: null, flatGroups: groupedServices };
     }
 
-    const fuzzyMatches = destFilterExact
-      ? new Set([destFilter.trim()])
-      : new Set(destFuse.search(destFilter).map((r) => r.item));
-    if (fuzzyMatches.size === 0) {
+    if (matchedStopNames.size === 0) {
       return { matchingStopGroups: [], flatGroups: null };
     }
 
@@ -1892,7 +1949,7 @@ function ArrivalTimes() {
       const { no, buses } = group;
       downstreamByRoute.get(no)?.forEach((stopId) => {
         const stopName = stopsData[stopId]?.[2];
-        if (!stopName || !fuzzyMatches.has(stopName)) return;
+        if (!stopName || !matchedStopNames.has(stopName)) return;
         const serving = buses.filter((bus) =>
           tripServesStop(bus, busStop.code, stopId),
         );
@@ -1906,11 +1963,13 @@ function ArrivalTimes() {
             key: `${no}|to|${stopName}`,
             no,
             destination: group.destination,
-            destinationName: null,
+            destinationNames: new Set(),
             buses: new Set(),
           });
         }
-        serving.forEach((bus) => rows.get(no).buses.add(bus));
+        const row = rows.get(no);
+        serving.forEach((bus) => row.buses.add(bus));
+        group.destinationNames.forEach((n) => row.destinationNames.add(n));
       });
     });
 
@@ -1920,6 +1979,7 @@ function ArrivalTimes() {
           stopName,
           groups: Array.from(rows.values(), (row) => ({
             ...row,
+            destinationNames: Array.from(row.destinationNames),
             buses: Array.from(row.buses),
           })),
         }))
@@ -1929,11 +1989,9 @@ function ArrivalTimes() {
   }, [
     groupedServices,
     downstreamByRoute,
-    destFilter,
-    destFilterExact,
+    matchedStopNames,
     stopsData,
     busStop,
-    destFuse,
   ]);
 
   if (!busStop) {
@@ -2173,7 +2231,7 @@ function ArrivalTimes() {
         {services ? (
           (() => {
             const renderGroupRow = (group, nested = false) => {
-              const { key, no, destination, destinationName, buses } = group;
+              const { key, no, destination, destinationNames, buses } = group;
               const pinned = isPinned(no, pinnedServices);
               const rowClass = [pinned && 'pin', nested && 'stop-match-row']
                 .filter(Boolean)
@@ -2225,9 +2283,13 @@ function ArrivalTimes() {
                   </tr>
                   <tr class={rowClass}>
                     <th colspan="2">
-                      <small class="destination">
-                        {destinationName || ''}
-                      </small>
+                      <span class="destinations">
+                        {destinationNames.map((destinationName) => (
+                          <small class="destination" key={destinationName}>
+                            {destinationName}
+                          </small>
+                        ))}
+                      </span>
                     </th>
                   </tr>
                 </Fragment>
