@@ -17,7 +17,13 @@ export default () => {
   const path = location.hash.replace(/^#/, '') || '/';
 
   // Handle root path
-  if (path === '/') return { page: 'home', city: DEFAULT_CITY };
+  if (path === '/') {
+    return {
+      page: 'home',
+      city: DEFAULT_CITY,
+      cityPrefix: `/${DEFAULT_CITY}`,
+    };
+  }
 
   // Extract city code if present (case insensitive); 'all' is a valid reserved code
   const cityMatch = path.match(/^\/([A-Za-z]*)(\/|$)/);

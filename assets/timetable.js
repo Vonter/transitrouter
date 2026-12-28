@@ -1,6 +1,6 @@
 import './i18n';
 
-import { getCurrentCity } from './config';
+import { getCurrentCity, getConfigForCity } from './config';
 import { h, render } from 'preact';
 import { useState, useEffect, useRef, useMemo } from 'preact/hooks';
 import format from 'date-fns/format';
@@ -379,7 +379,10 @@ function StopTimetablePage({ stopId, stopsData, flData }) {
   const currentStopName = stopFullName(stopsData, stopId);
 
   useEffect(() => {
-    document.title = t('timetable.title', { stopNumber: stopId, stopName: currentStopName });
+    const titleKey = getConfigForCity(city)?.disableStopID
+      ? 'timetable.titleWithoutID'
+      : 'timetable.title';
+    document.title = t(titleKey, { stopNumber: stopId, stopName: currentStopName });
   }, [stopId, currentStopName, i18n.resolvedLanguage]);
 
   useEffect(() => {

@@ -16,7 +16,7 @@ import { routeNo } from './routeKey';
 
 // ── Worker-local state ────────────────────────────────────────────────────────
 
-/** @type {Array<{number,name,suffix,coordinates,routes}>} */
+/** @type {Array<{number,searchableID,name,suffix,coordinates,routes}>} */
 let stopsArr = [];
 
 /** @type {Object.<string,{number,name,suffix,coordinates,routes}>} */
@@ -79,7 +79,7 @@ function handleInit({ stopsArr: s, servicesArr: sa, servicesData: sd, poisArr: p
   });
   fuseStops = new Fuse(stopsArr, {
     threshold: 0.3,
-    keys: ['number', 'name'],
+    keys: ['searchableID', 'name'],
   });
   fusePois = new Fuse(poisArr, {
     threshold: 0.3,

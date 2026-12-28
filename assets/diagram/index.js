@@ -1,6 +1,7 @@
 import { h } from 'preact';
 import { useState, useEffect, useMemo, useRef } from 'preact/hooks';
 import getRoute from '../utils/getRoute';
+import { getConfigForCity } from '../city-config';
 
 import {
   loadCityData,
@@ -1167,7 +1168,10 @@ export default function BusDiagram() {
       }
 
       setStopId(resolvedStopId);
-      document.title = `Transit Route Diagram — ${cityData.stopsData[resolvedStopId][2]} (${resolvedStopId})`;
+      const stopIDSuffix = getConfigForCity(city)?.disableStopID
+        ? ''
+        : ` (${resolvedStopId})`;
+      document.title = `Transit Route Diagram — ${cityData.stopsData[resolvedStopId][2]}${stopIDSuffix}`;
 
       const scheduleData = await loadScheduleData(city, resolvedStopId);
       const result = computeDiagramData(

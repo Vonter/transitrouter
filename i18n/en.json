@@ -50,7 +50,9 @@
   },
   "stop": {
     "title": "Stop {{stopNumber}}: {{stopName}} - $t(app.name)",
+    "titleWithoutID": "{{stopName}} - $t(app.name)",
     "titleRoutes": "Routes passing stop {{stopNumber}}: {{stopName}} - $t(app.name)",
+    "titleRoutesWithoutID": "Routes passing {{stopName}} - $t(app.name)",
     "firstLastBus": "Timetable",
     "diagramBus": "Stop route diagram",
     "multipleDirectionsWarning": "Some services serve multiple directions. Open \"Arrivals\" to see more details.",
@@ -78,6 +80,7 @@
   },
   "timetable": {
     "title": "Timetable for {{stopNumber}}: {{stopName}}",
+    "titleWithoutID": "Timetable for {{stopName}}",
     "busStopCodeNotFound": "Stop code not found.",
     "preHeading": "Timetable",
     "tripsLabel": "trips",

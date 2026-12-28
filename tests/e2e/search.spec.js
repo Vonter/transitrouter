@@ -97,8 +97,22 @@ test.describe('Search', () => {
     await search.click();
     await search.fill('majestic');
     await expect(
-      page.locator('#search-popover .popover-list li .stop-tag').first(),
+      page.locator('#search-popover .popover-list li .stop-name').first(),
     ).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.locator('#search-popover .popover-list li .stop-tag'),
+    ).toHaveCount(0);
+  });
+
+  test('should not find stops by ID when stop IDs are disabled', async ({
+    page,
+  }) => {
+    const search = page.locator('input[type="search"]').first();
+    await search.click();
+    await search.fill('00heTtot');
+    await expect(page.locator('#search-popover .nada')).toBeVisible({
+      timeout: 5000,
+    });
   });
 
   test('should show no-results for gibberish', async ({ page }) => {
@@ -113,12 +127,13 @@ test.describe('Search', () => {
   test('should navigate to stop page on result click', async ({ page }) => {
     const search = page.locator('input[type="search"]').first();
     await search.click();
-    await search.fill('08057');
+    await search.fill('majestic');
     const firstResult = page
       .locator('#search-popover .popover-list li a')
+      .filter({ has: page.locator('.stop-name') })
       .first();
     await expect(firstResult).toBeVisible({ timeout: 5000 });
     await firstResult.click();
-    await expect(page).toHaveURL(/stops|services/, { timeout: 5000 });
+    await expect(page).toHaveURL(/stops/, { timeout: 5000 });
   });
 });

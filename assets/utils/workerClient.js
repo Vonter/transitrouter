@@ -38,7 +38,7 @@ function postTask(type, payload) {
  * can build Fuse indices and answer routing queries.
  *
  * @param {Object} opts
- * @param {Array}  opts.stopsArr      - [{number,name,suffix,coordinates,routes}]
+ * @param {Array}  opts.stopsArr      - [{number,searchableID,name,suffix,coordinates,routes}]
  * @param {Array}  opts.servicesArr   - [{number,name}]
  * @param {Object} opts.servicesData  - Raw services JSON from services.min.json
  * @param {Array}  [opts.poisArr]     - [{id,name,type,lat,lon,color}]

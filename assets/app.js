@@ -145,9 +145,17 @@ const activeSelectionCities = new Set();
 // Used instead of the hand-authored CITY_CONFIGS bounds so the viewport-overlap check
 // reflects real stop coverage rather than a manually maintained bbox.
 const cityStopsBounds = new Map();
+const showsStopID = (cityCode) =>
+  !getConfigForCity(cityCode || city)?.disableStopID;
+const getSearchableStopID = (number, cityCode) =>
+  showsStopID(cityCode) ? number : '';
+const stopTitle = (key, number, stop, cityCode) => [
+  showsStopID(cityCode) ? key : `${key}WithoutID`,
+  { stopNumber: number, stopName: stopLabel(stop) },
+];
 // Flat search indices populated as cities load — searched client-side in all-mode
 const allModeServicesIdx = []; // { number, name, city }
-const allModeStopsIdx = [];    // { number, name, suffix, city }
+const allModeStopsIdx = [];    // { number, searchableID, name, suffix, city }
 const allModePoisIdx = [];     // { id, name, type, lat, lon, color, city } — alpha "locations" feature
 // Adjacent/overlapping cities' pois.csv commonly share the same real-world POI
 // (each is independently queried from OSM over its own padded bbox), so
@@ -178,7 +186,13 @@ const AllModeIndex = {
         allModeServicesIdx.push({ number, name: name || '', city: cityCode });
       });
       stops?.forEach(({ number, name, suffix }) => {
-        allModeStopsIdx.push({ number, name: name || '', suffix, city: cityCode });
+        allModeStopsIdx.push({
+          number,
+          searchableID: getSearchableStopID(number, cityCode),
+          name: name || '',
+          suffix,
+          city: cityCode,
+        });
       });
       indexedCities.add(cityCode);
       allModeSearchListCache = null;
@@ -651,7 +665,10 @@ const pinScrollTop = () => {
 
 const $tooltip = document.getElementById('tooltip');
 function showStopTooltip(data) {
-  $tooltip.innerHTML = `<span class="stop-tag">${data.number}</span> ${stopLabel(data)}`;
+  const stopTag = showsStopID(data.city)
+    ? `<span class="stop-tag">${data.number}</span> `
+    : '';
+  $tooltip.innerHTML = `${stopTag}${stopLabel(data)}`;
   $tooltip.classList.add('show');
   const { x, y: top } = data;
   const left = Math.max(
@@ -973,8 +990,7 @@ const throttle = (fn, limit) => {
 
 // Helper function to ensure consistent hash navigation with city prefix
 const navigateTo = (path, currentRoute) => {
-  const prefix = path === '/' ? '' : currentRoute.cityPrefix;
-  location.hash = `${prefix}${path}`;
+  location.hash = `${currentRoute.cityPrefix}${path}`;
 };
 
 const getViewportFromUrl = () => {
@@ -1005,6 +1021,64 @@ const viewportOverlapsBounds = (vp, b) =>
   vp.getSouth() < b.upperLat &&
   vp.getEast() > b.lowerLong &&
   vp.getWest() < b.upperLong;
+
+const getStopTextFormats = (cityCode) =>
+  getConfigForCity(cityCode)?.disableStopID
+    ? {
+        partial: ['get', 'name'],
+        full: [
+          'format',
+          ['get', 'name'],
+          {},
+          [
+            'case',
+            ['!=', ['get', 'suffix'], null],
+            ['concat', '\n', ['get', 'suffix']],
+            '',
+          ],
+          { 'font-scale': 0.8, 'text-color': C.text },
+        ],
+      }
+    : {
+        partial: ['get', 'number'],
+        full: [
+          'format',
+          ['get', 'number'],
+          { 'font-scale': 0.8 },
+          '\n',
+          {},
+          ['get', 'name'],
+          { 'text-color': C.text },
+        ],
+      };
+
+const getStopTextLayout = (cityCode) => {
+  const { partial, full } = getStopTextFormats(cityCode);
+  const isLeft = ['boolean', ['get', 'left'], false];
+  return {
+    'text-optional': true,
+    'text-field': ['step', ['zoom'], '', 15, partial, 16, full],
+    'text-size': ['step', ['zoom'], 12, 16, 14],
+    'text-justify': ['case', isLeft, 'right', 'left'],
+    'text-anchor': ['case', isLeft, 'right', 'left'],
+    'text-offset': [
+      'case',
+      isLeft,
+      ['literal', [-1, 0]],
+      ['literal', [1, 0]],
+    ],
+    'text-padding': 0.5,
+    'text-font': ['Noto Sans Regular'],
+    'text-max-width': 16,
+    'text-line-height': 1.1,
+  };
+};
+
+const STOP_TEXT_PAINT = {
+  'text-color': C.stopRed,
+  'text-halo-width': 1,
+  'text-halo-color': C.textHalo,
+};
 
 const processStopsForCity = (rawStops) => {
   const cityStopsData = {};
@@ -1126,36 +1200,6 @@ const _loadCityImpl = async (cityCode) => {
     const { stopsDataArr: cityStopsDataArr, servicesData: citySvcsData, poisData: cityPoisData } = cityDataMap.get(cityCode) || {};
     if (!cityStopsDataArr) return; // data fetch failed
 
-    const cityConfig = getConfigForCity(cityCode);
-    const disableStopID = cityConfig?.disableStopID || false;
-
-    let stopTextPartialFormat, stopTextFullFormat;
-    if (disableStopID) {
-      stopTextPartialFormat = ['get', 'name'];
-      stopTextFullFormat = [
-        'format',
-        ['get', 'name'],
-        {},
-        [
-          'case',
-          ['!=', ['get', 'suffix'], null],
-          ['concat', '\n', ['get', 'suffix']],
-          '',
-        ],
-        { 'font-scale': 0.8, 'text-color': C.text },
-      ];
-    } else {
-      stopTextPartialFormat = ['get', 'number'];
-      stopTextFullFormat = [
-        'format',
-        ['get', 'number'],
-        { 'font-scale': 0.8 },
-        '\n',
-        {},
-        ['get', 'name'],
-        { 'text-color': C.text },
-      ];
-    }
     // Match single-city mode's stacking (stop/rail layers added with no
     // beforeId sit above the entire base style, including road labels) —
     // the only thing per-city layers must stay under is the shared
@@ -1221,22 +1265,11 @@ const _loadCityImpl = async (cityCode) => {
         'icon-size': ['step', ['zoom'], 0.4, 15, 0.5, 16, 0.6],
         'icon-padding': 0.5,
         'icon-allow-overlap': true,
-        'text-optional': true,
-        'text-field': ['step', ['zoom'], '', 15, stopTextPartialFormat, 16, stopTextFullFormat],
-        'text-size': ['step', ['zoom'], 12, 16, 14],
-        'text-justify': ['case', ['boolean', ['get', 'left'], false], 'right', 'left'],
-        'text-anchor': ['case', ['boolean', ['get', 'left'], false], 'right', 'left'],
-        'text-offset': ['case', ['boolean', ['get', 'left'], false], ['literal', [-1, 0]], ['literal', [1, 0]]],
-        'text-padding': 0.5,
-        'text-font': ['Noto Sans Regular'],
-        'text-max-width': 16,
-        'text-line-height': 1.1,
+        ...getStopTextLayout(cityCode),
       },
       paint: {
         'icon-opacity': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['get', 'interchange'], 1, 0], 14, 1],
-        'text-color': C.stopRed,
-        'text-halo-width': 1,
-        'text-halo-color': C.textHalo,
+        ...STOP_TEXT_PAINT,
       },
     }, insertBefore);
 
@@ -1386,6 +1419,7 @@ const unloadCity = (cityCode) => {
     `rail-path-dots-${cityCode}`,
     `rail-path-${cityCode}`,
     `rail-path-case-${cityCode}`,
+    `stops-selected-label-${cityCode}`,
     `stops-icon-${cityCode}`,
     `stops-${cityCode}`,
   ].forEach((id) => {
@@ -1998,7 +2032,7 @@ const App = () => {
         };
       }
       setHead({
-        title: ['stop.title', { stopNumber: number, stopName: stopLabel(stopData) }],
+        title: stopTitle('stop.title', number, stopData, city),
         url: `/all/stops/${city}^${number}`,
       });
     } else {
@@ -3563,7 +3597,7 @@ const App = () => {
         const { routes, name, coordinates } = stopsData[stop];
         if (route.subpage === 'routes') {
           setHead({
-            title: ['stop.titleRoutes', { stopNumber: stop, stopName: stopLabel(stopsData[stop]) }],
+            title: stopTitle('stop.titleRoutes', stop, stopsData[stop]),
             url: `/stops/${stop}/routes`,
           });
 
@@ -3730,7 +3764,7 @@ const App = () => {
           });
         } else {
           setHead({
-            title: ['stop.title', { stopNumber: stop, stopName: stopLabel(stopsData[stop]) }],
+            title: stopTitle('stop.title', stop, stopsData[stop]),
             url: `/stops/${stop}`,
           });
           map.setLayoutProperty('stops', 'visibility', 'visible');
@@ -4337,6 +4371,7 @@ const App = () => {
       workerReady = initDataWorker({
         stopsArr: stopsDataArr.map((s) => ({
           number: s.number,
+          searchableID: getSearchableStopID(s.number, city),
           name: s.name,
           suffix: s.suffix,
           coordinates: s.coordinates,
@@ -4845,84 +4880,7 @@ const App = () => {
       },
     });
 
-    // Check if stop IDs should be disabled for this city
-    const cityConfig = getConfigForCity(route.city);
-    const disableStopID = cityConfig?.disableStopID || false;
-
-    let stopTextPartialFormat, stopTextFullFormat;
-    if (disableStopID) {
-      stopTextPartialFormat = ['get', 'name'];
-      stopTextFullFormat = [
-        'format',
-        ['get', 'name'],
-        {},
-        [
-          'case',
-          ['!=', ['get', 'suffix'], null],
-          ['concat', '\n', ['get', 'suffix']],
-          '',
-        ],
-        { 'font-scale': 0.8, 'text-color': C.text },
-      ];
-    } else {
-      stopTextPartialFormat = ['get', 'number'];
-      stopTextFullFormat = [
-        'format',
-        ['get', 'number'],
-        { 'font-scale': 0.8 },
-        '\n',
-        {},
-        ['get', 'name'],
-        { 'text-color': C.text },
-      ];
-    }
-
-    const stopText = {
-      layout: {
-        'text-optional': true,
-        'text-field': [
-          'step',
-          ['zoom'],
-          '',
-          15,
-          stopTextPartialFormat,
-          16,
-          stopTextFullFormat,
-        ],
-        'text-size': ['step', ['zoom'], 12, 16, 14],
-        'text-justify': [
-          'case',
-          ['boolean', ['get', 'left'], false],
-          'right',
-          'left',
-        ],
-        'text-anchor': [
-          'case',
-          ['boolean', ['get', 'left'], false],
-          'right',
-          'left',
-        ],
-        'text-offset': [
-          'case',
-          ['boolean', ['get', 'left'], false],
-          ['literal', [-1, 0]],
-          ['literal', [1, 0]],
-        ],
-        // 'text-justify': 'auto',
-        // 'text-variable-anchor': ['left', 'right'],
-        // 'text-radial-offset': 1,
-        'text-padding': 0.5,
-        // 'text-font': ['DIN Offc Pro Medium', 'Arial Unicode MS Regular'],
-        'text-font': ['Noto Sans Regular'],
-        'text-max-width': 16,
-        'text-line-height': 1.1,
-      },
-      paint: {
-        'text-color': C.stopRed,
-        'text-halo-width': 1,
-        'text-halo-color': C.textHalo,
-      },
-    };
+    const stopTextFormats = getStopTextFormats(route.city);
 
     map.addLayer({
       id: 'stops',
@@ -5000,7 +4958,7 @@ const App = () => {
         'icon-padding': 0.5,
         'icon-allow-overlap': true,
         // 'icon-ignore-placement': true,
-        ...stopText.layout,
+        ...getStopTextLayout(route.city),
       },
       paint: {
         'icon-opacity': [
@@ -5012,7 +4970,7 @@ const App = () => {
           14,
           1,
         ],
-        ...stopText.paint,
+        ...STOP_TEXT_PAINT,
       },
     });
 
@@ -5237,7 +5195,7 @@ const App = () => {
               ['==', ['get', 'type'], 'end'],
               ['==', ['get', 'type'], 'intersect'],
             ],
-            stopTextFullFormat,
+            stopTextFormats.full,
             '',
           ],
           14,
@@ -5247,11 +5205,11 @@ const App = () => {
               ['==', ['get', 'type'], 'end'],
               ['==', ['get', 'type'], 'intersect'],
             ],
-            stopTextFullFormat,
-            stopTextPartialFormat,
+            stopTextFormats.full,
+            stopTextFormats.partial,
           ],
           16,
-          stopTextFullFormat,
+          stopTextFormats.full,
         ],
         'text-size': [
           'step',
@@ -5292,7 +5250,7 @@ const App = () => {
         'text-line-height': 1.1,
       },
       paint: {
-        ...stopText.paint,
+        ...STOP_TEXT_PAINT,
         'text-halo-width': [
           'case',
           ['any',
@@ -5406,8 +5364,9 @@ const App = () => {
             lastFeature = features[0];
             const stopID = decode(features[0].id);
             let data;
+            let featureCity;
             if (IS_ALL_MODE) {
-              const featureCity = features[0].properties?.city
+              featureCity = features[0].properties?.city
                 || features[0].source?.replace(/^stops-/, '');
               data = featureCity
                 ? cityDataMap.get(featureCity)?.stopsData?.[stopID]
@@ -5418,6 +5377,7 @@ const App = () => {
             showStopTooltip({
               ...data,
               ...point,
+              city: featureCity,
             });
           } else if (lastFeature) {
             lastFeature = null;
@@ -6166,6 +6126,38 @@ const App = () => {
     setShrinkSearch(false);
   };
 
+  // The selected stop's label gets its own layer above the other stops:
+  // MapLibre places labels from the top layer down, so neighbouring labels
+  // make way for it. Only labels sharing a source collide on this map
+  // (crossSourceCollisions is off), hence reading from the stops' own source.
+  useEffect(() => {
+    if (!mapLoaded || !showStopPopover || !stopPopoverData) return;
+    const { number, city: stopCity } = stopPopoverData;
+    const citySuffix = stopCity ? `-${stopCity}` : '';
+    const stopsLayer = `stops-icon${citySuffix}`;
+    if (
+      !map.getLayer(stopsLayer) ||
+      map.getLayoutProperty(stopsLayer, 'visibility') === 'none'
+    ) {
+      return;
+    }
+    const id = `stops-selected-label${citySuffix}`;
+    map.addLayer(
+      {
+        id,
+        type: 'symbol',
+        source: `stops${citySuffix}`,
+        filter: ['==', ['get', 'number'], number],
+        layout: getStopTextLayout(stopCity || city),
+        paint: STOP_TEXT_PAINT,
+      },
+      'stops-highlight',
+    );
+    return () => {
+      if (map.getLayer(id)) map.removeLayer(id);
+    };
+  }, [showStopPopover, stopPopoverData, mapLoaded, route.value]);
+
   useEffect(() => {
     if (!mapLoaded) return;
     const handleMapClick = (e) => {
@@ -6176,9 +6168,11 @@ const App = () => {
       }
       const { point } = e;
       // Build layers array, only including layers that exist
-      const queryLayers = ['stops', 'stops-icon'].filter((layerId) =>
-        map.getLayer(layerId),
-      );
+      const queryLayers = [
+        'stops-selected-label',
+        'stops',
+        'stops-icon',
+      ].filter((layerId) => map.getLayer(layerId));
       // Only add stops-highlight if it exists
       if (map.getLayer('stops-highlight')) {
         queryLayers.push('stops-highlight');
@@ -6188,6 +6182,7 @@ const App = () => {
         loadedCities.forEach((cityCode) => {
           if (map.getLayer(`stops-${cityCode}`)) queryLayers.push(`stops-${cityCode}`);
           if (map.getLayer(`stops-icon-${cityCode}`)) queryLayers.push(`stops-icon-${cityCode}`);
+          if (map.getLayer(`stops-selected-label-${cityCode}`)) queryLayers.push(`stops-selected-label-${cityCode}`);
         });
       }
       const features = map.queryRenderedFeatures(point, {
@@ -6694,7 +6689,11 @@ const App = () => {
                                 zoomToStop(id);
                               }}
                             >
-                              <b class="stop-tag">{stop.number}</b>{' '}
+                              {showsStopID(stopCity) && (
+                                <>
+                                  <b class="stop-tag">{stop.number}</b>{' '}
+                                </>
+                              )}
                               <span class="stop-name">{stop.name}</span>{' '}
                               {servicesLabel && (
                                 <span class="services-meta-list">{servicesLabel}</span>
@@ -6867,7 +6866,9 @@ const App = () => {
                     {group.items.map((s) => (
                       <li key={IS_ALL_MODE ? `${s.city}^${s.number}` : s.number}>
                         <a href={IS_ALL_MODE && s.city ? `#/all/stops/${s.city}^${s.number}` : `#${route.cityPrefix}/stops/${s.number}`}>
-                          <b class="stop-tag">{s.number}</b>
+                          {showsStopID(s.city) && (
+                            <b class="stop-tag">{s.number}</b>
+                          )}
                           <span class="stop-name-with-suffix">
                             <span class="stop-name">{s.name}</span>
                             {s.suffix && <span class="stop-suffix">{s.suffix}</span>}
@@ -7046,7 +7047,9 @@ const App = () => {
                             }
                           }}
                         >
-                          <b class="stop-tag">{s.number}</b>
+                          {showsStopID(s.city) && (
+                            <b class="stop-tag">{s.number}</b>
+                          )}
                           <span class="stop-name-with-suffix">
                             <span class="stop-name">{s.name}</span>
                             {s.suffix && <span class="stop-suffix">{s.suffix}</span>}
@@ -7089,7 +7092,7 @@ const App = () => {
             <header>
               <div class="stop-header-row">
                 <h1 onClick={() => zoomToStop(stopPopoverData.number)}>
-                  {!getConfigForCity(stopPopoverData.city || city)?.disableStopID && (
+                  {showsStopID(stopPopoverData.city) && (
                     <b class="stop-tag">{stopPopoverData.number}</b>
                   )}
                   <span class="stop-name-with-suffix">
@@ -7269,7 +7272,11 @@ const App = () => {
                         }
                       }}
                     >
-                      <b class="stop-tag">{stop.number}</b>{' '}
+                      {showsStopID(stop.city) && (
+                        <>
+                          <b class="stop-tag">{stop.number}</b>{' '}
+                        </>
+                      )}
                       <span class="stop-name-with-suffix">
                         <span class="stop-name">{stop.name}</span>
                         {stop.suffix && <span class="stop-suffix">{stop.suffix}</span>}
